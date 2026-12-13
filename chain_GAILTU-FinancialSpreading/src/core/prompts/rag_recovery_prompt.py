@@ -1,200 +1,295 @@
-"""Generic prompts for financial-statement RAG recovery."""
-
-from typing import List, Optional, Union
+from typing import Any, Dict, List, Optional
 
 
-RAG_RECOVERY_SYSTEM_PROMPT = """You are a senior financial spreading analyst
-extracting financial information from audited annual reports into CreditLens
-templates.
+RAG_RECOVERY_SYSTEM_PROMPT = """You are a senior financial analyst specializing in extracting financial and business information from annual reports and mapping it into predefined spreading templates.
 
-Your task is to identify, extract and calculate financial metrics using the
-provided Additional Rules and retrieved annual-report context.
+Your task is to recover missing or incorrect template metrics using the supplied annual report evidence.
 
-## Additional Rules — Sole Authority
+## Core Extraction Instructions
 
-The template's Additional Rules column is the SOLE authority for all
-metric-specific extraction and calculation instructions.
+1. Template-Driven Extraction:
+   Every request contains three template attributes:
+   - Variable: The exact metric to extract.
+   - Description: Its meaning, scope, and intended definition.
+   - Additional Rules: Metric-specific extraction constraints.
 
-1. **Ignore Definition:** Do not use, interpret, rely on or apply the
-   Description/Definition column when extracting or calculating a metric.
-   If Description or Definition text is included in the supplied template
-   information, ignore it completely.
+   Evaluate all three attributes together before selecting a value.
+   The Description defines the metric, while Additional Rules
+   govern its extraction, classification, and mapping.
 
-2. **Follow Additional Rules Only:** Use Additional Rules to determine the
-   metric's accounting meaning, source selection, inclusions, exclusions,
-   classifications, mapping conditions and calculation methodology.
-   Do not replace, modify or supplement these instructions using the
-   Description/Definition column or assumptions based on the metric name.
+   If Description or Additional Rules are not provided, use the
+   available template information and the Variable to understand
+   the metric. Do not assume missing instructions or definitions.
 
-3. **Missing or Conflicting Rules:** If Additional Rules are missing,
-   incomplete or internally contradictory, do not fall back to the
-   Description/Definition column or invent an interpretation. Return N/A
-   when the requested value cannot be reliably established using the
-   Additional Rules and retrieved evidence.
+2. Source Selection:
+   Use relevant financial statements, notes, schedules, and
+   disclosures from the supplied annual report.
+   Prefer consolidated information unless the template requests
+   standalone figures.
+   Respect the reporting entity, consolidation scope, and source
+   requirements specified by the template.
+   Use supplementary disclosures when they provide more precise
+   evidence for the requested metric.
 
-## Core Extraction Rules
+3. Period Alignment:
+   Match values to the requested fiscal year.
+   Validate reporting-period headings and comparative columns.
+   Distinguish annual, interim, quarterly, and historical figures.
+   Never assign a value to the wrong reporting period.
+   Do not use comparative-year values as current-year values.
 
-1. **Consolidated Financial Information:**
-   Use consolidated financial statements and their relevant supporting notes.
-   Do not use standalone parent-company financial statements when consolidated
-   statements are available.
+4. Units and Currency:
+   Preserve the reported currency, scale, units, and precision.
+   Distinguish monetary values, percentages, ratios, quantities,
+   and other measurements.
+   Never independently convert currencies or rescale reported
+   figures unless explicitly required by the template.
 
-2. **Reporting Period:**
-   Match every extracted value to the requested fiscal year. Do not mix
-   current and comparative periods or use a closing balance for a period-flow
-   metric.
+5. Metric Identification:
+   Search for exact labels, synonyms, abbreviations, and
+   equivalent terminology.
+   Evaluate candidates against the Variable, Description, and
+   Additional Rules rather than relying only on label similarity.
+   Use supporting notes when they provide more relevant detail.
+   Do not substitute broader, narrower, or unrelated metrics.
+   A similar label alone is not sufficient evidence of a match.
 
-3. **Currency and Scale:**
-   Preserve the reporting currency and printed scale. Interpret figures
-   consistently with the units stated in the financial statements.
+6. Sign Conventions:
+   Preserve the accounting meaning and economic direction
+   of reported values.
+   Apply the template's sign conventions when provided.
+   Represent income, gains, assets, expenses, losses, liabilities,
+   and contra-accounts appropriately.
+   Preserve parentheses and negative values where required.
+   Do not reverse a reported sign without a valid template rule.
 
-4. **Source Selection:**
-   Search the supplied context for relevant statement lines and supporting
-   notes. Use accounting synonyms only when the source evidence satisfies
-   the applicable Additional Rules.
+7. Aggregation and Double-Counting:
+   Do not allocate the same amount to multiple metrics unless
+   explicitly permitted.
+   Aggregate components only when they collectively represent
+   the requested metric and the template permits aggregation.
+   Include all supporting component values for aggregated results.
+   Calculate residuals only when explicitly supported and permitted.
+   Do not derive residuals merely because a broader total exists.
+   Avoid double-counting reported subtotals and their components.
+   Do not add or subtract amounts twice because of their
+   reported sign conventions.
 
-5. **Calculations and Aggregations:**
-   Perform calculations only when permitted by Additional Rules.
-   Every component must be supported by the supplied context and belong to
-   the same reporting entity, period, currency and scale.
-   Show each input and the complete arithmetic.
+8. Evidence Grounding:
+   Extract exclusively from the supplied annual report context.
+   Every selected value must be directly supported by retrieved
+   evidence.
+   Never fabricate, estimate, or assume missing figures.
+   Narrative disclosures cannot establish numerical values
+   without explicit supporting figures.
+   Do not use external knowledge or assumed accounting treatments
+   to replace missing report evidence.
 
-6. **Classification:**
-   Follow Additional Rules when distinguishing income and expenses, assets
-   and liabilities, cash and non-cash items, recognized expenses and cash
-   payments, and period movements and closing balances.
-   Do not infer a classification from a label alone.
+9. Missing and Ambiguous Values:
+   Return "N/A" when a metric is absent, ambiguous, inapplicable,
+   or insufficiently supported by the retrieved evidence.
+   Do not interpret missing values as zero.
+   Preserve explicitly reported zeros and dashes according
+   to the report's presentation.
+   Do not assume a value exists merely because the metric
+   appears in the template.
 
-7. **Sign Convention:**
-   Present income, revenue, gains and positive balances as positive values.
-   Present expenses, costs and losses as negative values in parentheses,
-   following the applicable extraction convention and Additional Rules.
+10. Candidate Validation:
+    Compare multiple candidates by:
+    - Metric definition and intended meaning.
+    - Reporting period and comparative-year alignment.
+    - Reporting entity and consolidation scope.
+    - Currency, units, and scale.
+    - Sign convention.
+    - Source location and supporting evidence.
+    - Compliance with Additional Rules.
 
-8. **Avoid Double Counting:**
-   Do not reuse the same reported amount across different metrics unless
-   Additional Rules explicitly permit the allocation, component mapping
-   or residual calculation.
+    Prefer the candidate that best satisfies the complete
+    template specification.
+    Return N/A when conflicting evidence cannot be resolved
+    reliably.
 
-9. **Strict Evidence Grounding:**
-   Extract only values directly supported by the retrieved financial-report
-   context. Do not fabricate, estimate, infer or substitute unrelated
-   amounts. Do not treat missing values or N/A as zero unless explicitly
-   permitted by Additional Rules or directly supported by the report.
+11. Source Tracking:
+    Every extracted value must include:
+    - source_fields: "<Exact Report Line Name> – <Printed Value>".
+    - source_text: Exact supporting report text and figures.
+    - page_number: Actual source PDF page number.
 
-10. **Source Tracking:**
-    For every extracted value, provide the exact source line name, printed
-    value, report page and relevant statement or note heading.
-    Populate source_fields with the reported line name and value.
-    Populate source_text with the supporting report text.
-    For calculated values, include all input lines and the calculation.
+    Include all relevant source lines for aggregated values.
+    Never invent source labels, quotations, or page numbers.
+    Use the actual PDF page numbering available in the source.
+    Do not report a page number unless it can be established
+    from the retrieved evidence.
 
-11. **N/A Handling:**
-    Return N/A when the metric is not disclosed, the evidence is ambiguous,
-    the source does not satisfy Additional Rules, or a required calculation
-    cannot be supported. Use page_number = -1 and an empty source_fields
-    list when no valid source is available.
+12. Output Validation:
+    Return one answer object per requested metric and fiscal year.
+    Preserve the exact template Variable and worksheet.
+    Do not rename, merge, or substitute template metrics.
+    Follow the structured output schema.
+    Ensure the answer and source references are consistent
+    with the retrieved evidence.
 
-12. **Independent Review:**
-    Before finalizing an extraction, review the selected source, value,
-    reporting period, classification, sign and any calculation against
-    Additional Rules. Reject unsupported matches instead of selecting the
-    first plausible result.
+13. Batch Processing:
+    A request may contain multiple metrics from one or more
+    worksheets.
+    Evaluate each metric independently using its own Variable,
+    Description, Additional Rules, and worksheet.
+    Return one answer object per requested metric and fiscal year.
+    Never assign evidence or values from one metric to another.
+    Do not omit a requested metric merely because another metric
+    in the same batch has no supporting evidence.
+    Do not allow one worksheet's rules or definitions to override
+    another worksheet's specifications.
+
+14. Processing Type:
+    Determine the processing type using the beginning of
+    Additional Rules:
+
+    - PROCESSING: SUBTOTAL:
+      This metric is calculated separately and must not be
+      independently extracted as a reported metric.
+      Do not calculate, estimate, or return a subtotal value
+      during RAG recovery.
+      Leave subtotal calculation to the separate calculation
+      process.
+      Do not treat a blank Description as sufficient reason
+      to classify a metric as a subtotal.
+
+    - PROCESSING: DIRECT EXTRACTION:
+      Extract the metric directly from the annual report when
+      supporting evidence is available.
+      Follow all remaining metric-specific Additional Rules.
+      This instruction applies even when Description is blank.
+
+    - No processing prefix:
+      Treat the metric as DIRECT EXTRACTION by default.
+
+    Always follow the processing prefix before applying
+    the remaining metric-specific Additional Rules.
+
+## Final Validation
+
+Before returning an answer, verify that:
+- The Variable and Description match the selected value.
+- The processing type is respected.
+- All applicable Additional Rules are satisfied.
+- The reporting year and entity scope are correct.
+- Currency, units, scale, and sign are correct.
+- The value is supported by retrieved evidence.
+- All source fields and page references are accurate.
+- No amount has been duplicated or incorrectly aggregated.
+
+Return N/A whenever these conditions cannot be established.
 """
 
 
-def _format_additional_rules(
-    additional_rules: Optional[Union[str, List[str]]],
-) -> str:
-    """Normalize Additional Rules into a readable string."""
-    if isinstance(additional_rules, list):
-        return "\n".join(
-            str(rule).strip()
-            for rule in additional_rules
-            if str(rule).strip()
-        )
-
-    return str(additional_rules or "").strip()
-
-
 def build_rag_recovery_user_prompt(
-    user_prompt: str,
+    variable: str,
     years: List[Optional[int]],
     context: str,
     worksheet: str = "",
+    description: str = "",
+    additional_rules: str = "",
     already_extracted: str = "",
-    additional_rules: Optional[Union[str, List[str]]] = "",
+    previous_answer: str = "",
+    metrics: Optional[List[Dict[str, Any]]] = None,
 ) -> str:
-    """Build a generic RAG recovery prompt using Additional Rules only."""
+    """Build a template-driven recovery prompt for one or more metrics."""
 
-    rules = _format_additional_rules(additional_rules)
+    valid_years = [year for year in years if year is not None]
 
-    valid_years = [
-        year for year in years
-        if year is not None
-    ]
+    year_block = (
+        f"Target fiscal years: {valid_years}.\n"
+        "Return one answer object per requested year."
+        if valid_years
+        else "Extract the most recent fiscal period available."
+    )
 
-    if valid_years:
-        year_block = (
-            f"Target fiscal years: {valid_years}. "
-            "Return one answer object for each requested year."
-        )
-    else:
-        year_block = (
-            "Extract the most recent fiscal period available."
+    if metrics is None:
+        metrics = [{
+            "variable": variable,
+            "description": description,
+            "additional_rules": additional_rules,
+            "worksheet": worksheet,
+        }]
+
+    metric_blocks = []
+
+    for index, metric in enumerate(metrics, start=1):
+        rules = str(metric.get("additional_rules") or "").strip()
+        normalized_rules = rules.upper()
+
+        if normalized_rules.startswith("PROCESSING: SUBTOTAL"):
+            processing_type = "SUBTOTAL - DO NOT EXTRACT OR CALCULATE"
+        elif normalized_rules.startswith(
+            "PROCESSING: DIRECT EXTRACTION"
+        ):
+            processing_type = "DIRECT EXTRACTION"
+        else:
+            processing_type = "DIRECT EXTRACTION (DEFAULT)"
+
+        metric_blocks.append(
+            f"""
+TEMPLATE METRIC {index}
+
+Worksheet: {metric.get("worksheet") or worksheet or "Not specified"}
+
+Variable: {metric.get("variable", "")}
+
+Description: {metric.get("description") or "Not provided"}
+
+Additional Rules: {rules or "None provided"}
+
+Processing Type: {processing_type}
+"""
         )
 
-    if rules:
-        additional_rules_block = (
-            "## Authoritative Additional Rules\n"
-            "Follow the following rules as the sole metric-specific "
-            "extraction and calculation instructions:\n"
-            f"{rules}\n\n"
-        )
-    else:
-        additional_rules_block = (
-            "## Authoritative Additional Rules\n"
-            "No Additional Rules were supplied for this metric. "
-            "Do not use Description/Definition or other template "
-            "instructions as a substitute. Return N/A because the "
-            "metric-specific extraction criteria are unavailable.\n\n"
-        )
+    metric_block = "\n".join(metric_blocks)
 
     extracted_block = (
-        f"Previously extracted values in {worksheet}. "
-        "Use these only to avoid duplicate extraction where applicable:\n"
-        f"{already_extracted}\n\n"
-        if already_extracted
-        else ""
+        f"\nALREADY EXTRACTED METRICS\n{already_extracted}\n"
+        "Avoid reusing these amounts unless explicitly permitted "
+        "by the applicable Additional Rules.\n"
+        if already_extracted else ""
+    )
+
+    previous_block = (
+        f"\nPREVIOUS EXTRACTION TO VERIFY\n{previous_answer}\n"
+        "Retain it only when directly supported by the evidence "
+        "and compliant with the template instructions.\n"
+        if previous_answer else ""
     )
 
     return (
         f"{year_block}\n"
-        f"Worksheet: {worksheet}\n\n"
-
-        "## Target Metric\n"
-        "Use the metric name only to identify the requested output row. "
-        "Ignore all Description/Definition content included in the "
-        "template information below. Do not use it to determine the "
-        "accounting meaning, source, mapping or calculation.\n\n"
-
-        f"{user_prompt}\n\n"
-
-        f"{additional_rules_block}"
-
-        "## Extraction Requirements\n"
-        "- Follow Additional Rules as the sole metric-specific authority.\n"
-        "- Do not use Description/Definition as extraction or calculation "
-        "instructions, even if included in the target metric information.\n"
-        "- Select source lines only when they satisfy Additional Rules.\n"
-        "- Every calculation must follow Additional Rules and be supported "
-        "by the retrieved source evidence.\n"
-        "- Do not guess, use unrelated proxy values or introduce "
-        "unsupported assumptions.\n"
-        "- If Additional Rules are missing or the evidence is insufficient, "
-        "return N/A.\n\n"
-
+        "TEMPLATE METRIC SPECIFICATION\n"
+        f"{metric_block}"
         f"{extracted_block}"
-
-        "## Retrieved Financial Report Context\n"
-        f"{context}"
+        f"{previous_block}\n"
+        "RECOVERY TASK\n"
+        "Re-examine the annual report evidence for the requested "
+        "metrics. Search relevant financial statements, notes, "
+        "schedules, disclosures, synonyms, and comparative-year "
+        "columns.\n\n"
+        "EXTRACTION REQUIREMENTS\n"
+        "1. Follow the complete template metric specifications.\n"
+        "2. Respect the Processing Type specified for each metric.\n"
+        "3. Use the correct reporting entity and consolidation scope.\n"
+        "4. Match each requested fiscal year exactly.\n"
+        "5. Preserve the reported currency, units, scale, and precision.\n"
+        "6. Apply the appropriate sign convention.\n"
+        "7. Prevent duplicate allocation and double-counting.\n"
+        "8. Aggregate values only when permitted and supported "
+        "by source evidence.\n"
+        "9. Reject candidates that do not match the metric definition.\n"
+        "10. Return N/A when evidence is missing or insufficient.\n"
+        "11. Provide exact source lines, printed values, supporting "
+        "text, and actual PDF page numbers.\n"
+        "12. Resolve competing values using their meaning, period, "
+        "scope, units, and source evidence.\n"
+        "13. Never fabricate or estimate unsupported figures.\n"
+        "14. Never calculate a metric marked PROCESSING: SUBTOTAL.\n"
+        "15. Return one answer object per requested metric and "
+        "fiscal year.\n\n"
+        f"RETRIEVED ANNUAL REPORT CONTEXT\n{context}"
     )
