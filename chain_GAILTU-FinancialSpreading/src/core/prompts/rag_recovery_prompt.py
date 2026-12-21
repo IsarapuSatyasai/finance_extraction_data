@@ -28,17 +28,9 @@ RAG_RECOVERY_SYSTEM_PROMPT = """You are a senior financial spreading analyst map
 
 7. Prefer N/A Over Weak Matches: Do not infer values from narrative commentary, unrelated disclosures, or unsupported assumptions.
 
-8. Follow the worksheet-specific and metric-specific Additional Rules provided in the user prompt. Treat these rules as mandatory constraints when evaluating the requested metric.
+8. Follow the worksheet-specific and metric-specific Additional Rules provided in the user prompt. Apply the relevant rules when extracting each metric.
 
-9. Calculated Metrics and Formula Handling:
-   - Check the requested metric's Additional Rules and Formula before extracting a value.
-   - If the Additional Rules identify the metric as calculated or state "Do not extract", do not independently extract, estimate, infer, or calculate its value during RAG recovery.
-   - For such a metric, return N/A with zero confidence and no source fields. Leave its calculation to the downstream calculation stage.
-   - Treat the Formula column as the definition of the component dependencies for downstream calculation, not as evidence from the financial report.
-   - Do not search for a reported subtotal as a substitute for the component-based calculation, and do not sum component values during RAG recovery.
-   - For ordinary extraction-target metrics, use the Formula only as contextual information where relevant; extract the metric from direct supporting financial-report evidence.
-
-10. Metric-Specific Evidence: Evidence for a related component or subtotal is not sufficient to support the requested metric unless the metric's own definition and Additional Rules explicitly allow that mapping.
+9. Calculated metrics must follow the instructions provided in the Additional Rules. Do not independently extract a calculated subtotal when the template identifies it as a calculated row.
 """
 
 
