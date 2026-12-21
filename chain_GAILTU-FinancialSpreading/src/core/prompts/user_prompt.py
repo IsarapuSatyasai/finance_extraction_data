@@ -1,32 +1,26 @@
-"""Collect all metrics for defining user prompt"""
+"""Build metric instructions directly from CreditLens template fields."""
+
 
 def get_user_prompt(metrics: list) -> str:
     lines = []
-    active_worksheet = ""
+    active_worksheet = None
+
     for item in metrics:
-        if item.get("worksheet") != active_worksheet:
-            active_worksheet = item.get("worksheet", "")
-            lines.append(f"\nTable: {active_worksheet}")
+        worksheet = item.get("worksheet") or ""
+        if worksheet != active_worksheet:
+            active_worksheet = worksheet
+            lines.append(f"Worksheet: {worksheet}")
 
-        parts = [f"Variable: '{item.get('variable', '')}'"]
-        if item.get("description"):
-            parts.append(f"Description: {item['description']}")
-        if item.get("formula"):
-            parts.append(f"Formula: {item['formula']} (leave for calculation engine)")
+        lines.append(f"Variable: {item.get('variable') or ''}")
+        for field, label in (
+            ("description", "Description"),
+            ("formula", "Formula"),
+            ("remarks", "Remarks"),
+        ):
+            value = item.get(field)
+            if value is not None and str(value).strip():
+                lines.append(f"{label}: {str(value).strip()}")
 
-        lines.append("- " + " | ".join(parts))
+        lines.append("")
 
-    return "\n".join(lines)
-    
-# def get_user_prompt(metrics: list) -> str:
-#     variables_to_extract = []
-#     active_worksheet = ""
-#     for item in metrics:
-#         if item["worksheet"] != active_worksheet:
-#             active_worksheet = item["worksheet"]
-#             variables_to_extract.append(f"Table: {item['worksheet']}")
-#         var_req = f"\n- Variable: '{item['variable']}' (Description: {item.get('description', '')})"
-#         variables_to_extract.append(var_req)
-
-#     variables_list_str = "\n".join(variables_to_extract)
-#     return variables_list_str
+    return "\n".join(lines).strip()
