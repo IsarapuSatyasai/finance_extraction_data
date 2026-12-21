@@ -67,7 +67,7 @@ class Settings:
     rag_remove_duplicate_chunks: bool = True
     rag_chunk_size: int = 2000
     rag_chunk_overlap: int = 200
-    rag_batch_size: int = 3
+    rag_batch_size: int = 1
     rag_page_char_limit: int = 4000
     rag_sentence_window_size: int = 5
 

@@ -1,3 +1,4 @@
+
 from typing import Any, Dict, List, Optional, Tuple, Set
 import logging
 import math
@@ -29,126 +30,22 @@ from nodes.answer_questions import (
     normalize_answer_sign,
 )
 
+from prompts.rag_recovery_config import (
+    TEST_WORKSHEET,
+    YEAR_RE as _YEAR_RE,
+    NUMBER_RE as _NUMBER_RE,
+    TABLE_HINT_RE as _TABLE_HINT_RE,
+    UNIT_RE as _UNIT_RE,
+    COMPANY_STATEMENT_RE as _COMPANY_STATEMENT_RE,
+    COMPANY_SECTION_START_RE as _COMPANY_SECTION_START_RE,
+    CONSOLIDATED_HINT_RE as _CONSOLIDATED_HINT_RE,
+    WORKSHEET_PRIMARY_TYPES as _WORKSHEET_PRIMARY_TYPES,
+    QUERY_EXPANSIONS as _QUERY_EXPANSIONS,
+    DOMAIN_TERMS as _DOMAIN_TERMS,
+    INCOME_STATEMENT_EXPENSE_VARS as _INCOME_STATEMENT_EXPENSE_VARS,
+)
+
 logger = logging.getLogger(__name__)
-
-# Set to "Income_Statement" for Income Statement testing; set to None to run all worksheets.
-TEST_SHEET = "Income_Statement"
-
-_YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
-_NUMBER_RE = re.compile(
-    r"(?<![\w])"
-    r"(?:\(|)?"
-    r"\d{1,3}(?:[.,\s]\d{3})*(?:[.,]\d+)?"
-    r"(?:\)|)?"
-)
-_TABLE_HINT_RE = re.compile(
-    r"(?:^|\n)\s*(?:"
-    r"consolidated\s+(?:statement|balance\s+sheet|income|profit|cash\s*flow)|"
-    r"statement\s+of\s+financial\s+position|"
-    r"notes?\s+to\s+the\s+(?:consolidated\s+)?financial\s+statements|"
-    r"(?:as\s+at|year\s+ended)\s+\d{1,2}"
-    r")",
-    re.IGNORECASE,
-)
-_UNIT_RE = re.compile(
-    r"\b(?:EUR|USD|GBP|CHF|in\s+thousands?|in\s+millions?|€\s*['']?000|\$\s*['']?000)\b",
-    re.IGNORECASE,
-)
-_COMPANY_STATEMENT_RE = re.compile(
-    r"\bcompany\s+statement\s+of\b|"
-    r"\bcompany\s+financial\s+statements?\b|"
-    r"\bnotes\s+to\s+the\s+company\s+financial\b|"
-    r"\bparent\s+company\s+(?:balance\s+sheet|income\s+statement)\b",
-    re.IGNORECASE,
-)
-_COMPANY_SECTION_START_RE = re.compile(
-    r"\bcompany\s+financial\s+statements?\b|"
-    r"\bcompany\s+statement\s+of\s+(?:financial\s+position|comprehensive\s+income|income)\b|"
-    r"\bparent\s+company\s+financial\s+statements?\b",
-    re.IGNORECASE,
-)
-_CONSOLIDATED_HINT_RE = re.compile(
-    r"\bconsolidated\s+(?:statement|balance\s+sheet|income|financial\s+statements?)\b",
-    re.IGNORECASE,
-)
-
-_WORKSHEET_PRIMARY_TYPES = {
-    "Income_Statement": ("income", "profit", "comprehensive income"),
-    "Fixed_and_NonCurrent_Assets": ("financial position", "balance sheet"),
-    "Current_Assets": ("financial position", "balance sheet"),
-    "Net_Worth": ("financial position", "balance sheet", "changes in equity"),
-    "Other_Risk_Bearing_Capital": ("financial position", "balance sheet"),
-    "Provisions": ("financial position", "balance sheet"),
-    "Long_Term_Liabilities": ("financial position", "balance sheet"),
-    "Current_Liabilities": ("financial position", "balance sheet"),
-    "Off_Balance_Sheet_Liabilities": (),
-    "report_metadata": (),
-}
-
-_QUERY_EXPANSIONS = {
-    "3rd party svc's (sub-contr work)": "Contractor costs subcontracted third-party other operating expenses",
-    "pension costs & empl benefit - cash": "Pension costs defined contribution plans employee benefits",
-    "other labour costs": "Social security costs cash-settled share-based compensation employee benefits",
-    "general costs": "Total other operating expenses contractor costs housing IT marketing",
-    "income from other finan assets - cash": "Finance income finance expense central banks",
-    "income from other finan assets- non-cash": "Other financial results fair value re-measurement FVPL",
-    "income tax - cash": "Current income tax expense income taxes breakdown",
-    "income tax - non-cash": "Deferred income tax expense income taxes breakdown",
-    "forex losses": "Other financial results net foreign exchange gains losses",
-    "forex gains": "Other financial results net foreign exchange gains losses",
-    "extraordinary losses - cash": "Other financial results fair value re-measurement derivative liability",
-    "number of employees": "Total number of employees in headcount workforce metrics",
-}
-
-_DOMAIN_TERMS = {
-    "goodwill", "inventory", "inventories", "receivable", "receivables",
-    "payable", "payables", "depreciation", "amortisation", "amortization",
-    "impairment", "revenue", "turnover", "equity", "cash", "lease",
-    "provision", "provisions", "deferred", "subsidiary", "subsidiaries",
-    "intangible", "tangible", "liability", "liabilities", "dividend",
-    "interest", "salaries", "wages", "pension", "defined", "contribution",
-    "share-based", "non-interest", "social", "security", "securities",
-    "right-of-use", "headcount", "employees", "contractor", "contractors",
-    "subcontracted", "third-party", "bank", "central", "subordinated",
-    "guarantee", "guarantees", "commitment", "commitments", "contingency",
-    "contingencies", "borrowing", "borrowings", "currency", "auditor",
-    "ifrs", "gaap", "exchange", "derivative", "fvpl", "re-measurement",
-    "finance", "operating", "expenses", "current", "tax", "taxes",
-}
-
-_INCOME_STATEMENT_EXPENSE_VARS = {
-    "cost of goods sold 1",
-    "cost of goods sold 2",
-    "cost of goods sold 3",
-    "3rd party svc's (sub-contr work)",
-    "salaries",
-    "pension costs & empl benefit - cash",
-    "pension costs & empl benefit - non-cash",
-    "share options & assoc costs - non-cash",
-    "other labour costs",
-    "operating lease payments",
-    "operational provisions - cash",
-    "operational provisions - non-cash",
-    "general costs",
-    "non-recurring operational exp - cash",
-    "non-recurring operational exp - non-cash",
-    "book losses on disposal",
-    "depreciation",
-    "impairment charges on intangibles",
-    "impairment charges on tang fixed assets",
-    "impairment charges on financial assets",
-    "amortization",
-    "amortisation",
-    "interest paid - cash",
-    "interest paid - non-cash",
-    "income tax - cash",
-    "income tax - non-cash",
-    "other taxes",
-    "extraordinary losses - cash",
-    "extraordinary losses - non-cash",
-    "forex losses",
-}
-
 
 def _safe_int(value: Any, default: int = 0) -> int:
     if value is None:
@@ -755,7 +652,7 @@ def _reconcile_income_statement_lines(
                     f"Interest Paid - non-cash ({year}) cleared because Finance expense already nets lease interest"
                 )
 
-        # Prevent Income Tax - cash from using total Income taxes when Deferred income tax is separate
+        
         tax_cash_item = by_var.get("income tax - cash")
         tax_noncash_item = by_var.get("income tax - non-cash")
         if tax_cash_item and tax_noncash_item:
@@ -867,6 +764,7 @@ def _extract_metric_pass(
     structured_llm: Any,
     settings: Any,
     source_link: str,
+    template_data: List[Dict[str, Any]],
     retrieve_k: int,
     rerank_top_n: int,
     errors: List[str],
@@ -943,6 +841,10 @@ def _extract_metric_pass(
                         user_prompt,
                         years,
                         context,
+                        [
+                            item for item in template_data
+                            if item.get("worksheet") == worksheet
+                        ],
                         worksheet=worksheet,
                         already_extracted=already_extracted,
                     )
@@ -968,19 +870,36 @@ def _extract_metric_pass(
 
 
 def rag_recovery(state: FinancialGraphState) -> dict:
-    excel_data = list(state.get("excel_data", []) or [])
+    template_data = list(state.get("excel_data", []) or [])
     selected_pages = sorted(
-        state.get("selected_pages", []) or [],
-        key=lambda p: (
-            _safe_int(p.get("page_number") if p.get("page_number") is not None else p.get("page"), 0),
-            p.get("text") or p.get("content") or p.get("page_content") or "",
+    state.get("selected_pages", []) or [],
+    key=lambda p: (
+        _safe_int(
+            p.get("page_number")
+            if p.get("page_number") is not None
+            else p.get("page"),
+            0,
         ),
+        p.get("text") or p.get("content") or p.get("page_content") or "",
+       ),
     )
     selected_pages = _filter_consolidated_pages(selected_pages)
+   
+    selected_pages.reverse()
     errors = list(state.get("errors", []) or [])
 
-    if TEST_SHEET:
-        excel_data = [m for m in excel_data if m.get("worksheet") == TEST_SHEET]
+    if TEST_WORKSHEET:
+        template_data = [
+            item for item in template_data
+            if item.get("worksheet") == TEST_WORKSHEET
+        ]
+
+    excel_data = [
+        item for item in template_data
+        if item.get("variable")
+        and item.get("rule_type") != "general"
+        and item.get("variable") not in {"table_name", "table_description"}
+    ]
 
     if not selected_pages:
         empty = [_empty_answer(m) for m in excel_data]
@@ -1070,12 +989,11 @@ def rag_recovery(state: FinancialGraphState) -> dict:
         structured_llm=structured_llm,
         settings=settings,
         source_link=source_link,
+        template_data=template_data,
         retrieve_k=retrieve_k,
         rerank_top_n=rerank_top_n,
         errors=errors,
     )
-
-    # Pass 2: deterministic recovery pass with wider recall for any metrics still N/A across all years
     still_missing = [
         m for m in to_extract
         if all(
@@ -1097,6 +1015,7 @@ def rag_recovery(state: FinancialGraphState) -> dict:
             structured_llm=structured_llm,
             settings=settings,
             source_link=source_link,
+            template_data=template_data,
             retrieve_k=retrieve_k * 2,
             rerank_top_n=rerank_top_n + 4,
             errors=errors,

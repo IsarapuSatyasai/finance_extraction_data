@@ -82,7 +82,8 @@ for item in get_settings().paths:
 # COMMAND ----------
 
 dbutils.widgets.text("mnt", "/mnt/projects/FinancialSpreading/", "Mount path")
-dbutils.widgets.text("template_path", "Test/creditlens_template_for_ai_model.xlsx", "Excel template file path")
+# dbutils.widgets.text("template_path", "Test/creditlens_template_for_ai_model.xlsx", "Excel template file path")
+dbutils.widgets.text("template_path", "Test/creditlens_template_with_additional_rules.xlsx", "Excel template file path")
 dbutils.widgets.text("pdf_file_name", "/NL/Adyen/Adyenreport.pdf", "PDF file name")
 
 # COMMAND ----------
