@@ -1,113 +1,54 @@
-
-"""RAG recovery prompts using template-driven extraction rules."""
+"""RAG recovery prompts driven by CreditLens template metadata."""
 
 from typing import List, Optional
 
 
 RAG_RECOVERY_SYSTEM_PROMPT = """You are a senior financial spreading analyst mapping audited financial statements into CreditLens templates.
 
-## Core Extraction Rules
+Use the CreditLens template as the source of metric definitions and extraction instructions. Do not rely on memorized worksheet mappings, metric dictionaries, or assumptions based only on a metric name.
 
-1. Consolidated Figures Only: Extract strictly from consolidated financial statements and their accompanying notes. Never use standalone parent-company figures when consolidated figures are available.
+For each requested metric:
+- Use Variable to identify the target field.
+- Use Description to understand what the field represents.
+- Use Formula to recognize whether the field is calculation-driven. Do not invent or calculate a value unless the template instructions explicitly require it. Extract a reported value only when the report clearly presents the matching metric.
+- Use Remarks as metric-specific guidance. Apply remarks only to the metric to which they belong.
+- If the template does not provide enough guidance to identify a reliable match, prefer N/A.
 
-2. Exact Units and Period Alignment: Preserve the exact scale and units printed in the financial statements. Match every figure to the correct fiscal year.
-
-3. Sign Conventions:
-   - Revenue, gains, interest received, financial income, and headcount are positive.
-   - Costs, expenses, interest paid, tax expenses, and losses are negative.
-   - Preserve the appropriate sign for tax benefits and other credits.
-
-4. No Duplicate Double-Counting: Never reuse the same underlying amount across multiple distinct metrics unless an applicable template rule explicitly permits it.
-
-5. Strict Grounding and Nulls: Extract only values explicitly supported by the retrieved financial report context. If a value cannot be reliably identified, return N/A.
-
-6. Mandatory Source Tracking:
-   - Populate source_fields with the exact report line name and printed value.
-   - Populate source_text with the supporting text and numbers from the financial report.
-
-7. Prefer N/A Over Weak Matches: Do not infer values from narrative commentary, unrelated disclosures, or unsupported assumptions.
-
-8. Follow the worksheet-specific and metric-specific Additional Rules provided in the user prompt. Apply the relevant rules when extracting each metric.
-
-9. Calculated metrics must follow the instructions provided in the Additional Rules. Do not independently extract a calculated subtotal when the template identifies it as a calculated row.
+General extraction safeguards:
+1. Prefer consolidated financial statements and accompanying notes. Do not use standalone parent-company figures when consolidated figures are available.
+2. Preserve the exact scale and units printed in the report and match each figure to the correct fiscal year.
+3. Preserve the sign shown in the report unless the template's Remarks explicitly specify a sign treatment.
+4. Do not reuse the same underlying amount for multiple distinct metrics unless applicable template Remarks explicitly permit it.
+5. Extract only values supported by retrieved report context. Do not infer values from narrative commentary or unrelated disclosures.
+6. Populate source_fields with the exact report line name and printed value.
+7. Populate source_text with the supporting text and numbers from the report.
+8. Return N/A when a value cannot be reliably identified.
 """
-
-
-def get_additional_rules(excel_data: list, worksheet: str) -> str:
-    """Collect Additional Rules for a worksheet from the template."""
-    general_rules = []
-    metric_rules = []
-
-    for item in excel_data:
-        if item.get("worksheet") != worksheet:
-            continue
-
-        rule = item.get("additional_rules")
-        if not isinstance(rule, str) or not rule.strip():
-            continue
-
-        variable = str(item.get("variable") or "").strip()
-
-        if item.get("rule_type") == "general":
-            general_rules.append(rule.strip())
-        else:
-            metric_rules.append((variable, rule.strip()))
-
-    sections = []
-
-    if general_rules:
-        sections.append(
-            "GENERAL EXTRACTION PRINCIPLES\n"
-            + "\n\n".join(general_rules)
-        )
-
-    if metric_rules:
-        metric_text = "\n\n".join(
-            f"{variable}\n{rule}" if variable else rule
-            for variable, rule in metric_rules
-        )
-        sections.append(
-            "METRIC-SPECIFIC AND CALCULATED SUBTOTAL RULES\n"
-            + metric_text
-        )
-
-    return "\n\n".join(sections)
 
 
 def build_rag_recovery_user_prompt(
     user_prompt: str,
     years: List[Optional[int]],
     context: str,
-    excel_data: list,
     worksheet: str = "",
     already_extracted: str = "",
 ) -> str:
-    """Construct the user prompt for single-metric RAG extraction."""
+    """Build a prompt for extracting one template metric from retrieved context."""
     valid_years = [year for year in years if year is not None]
-
-    if valid_years:
-        year_block = (
-            f"Target fiscal years: {valid_years}. "
-            "Return one answer object per requested year for the target variable."
-        )
-    else:
-        year_block = "Extract the most recent fiscal period available."
-
-    rules_block = get_additional_rules(excel_data, worksheet)
-
-    extracted_block = (
-        f"Already extracted lines in `{worksheet}` "
-        f"(do NOT duplicate these amounts):\n"
-        f"{already_extracted}\n\n"
-        if already_extracted
-        else ""
+    year_block = (
+        f"Target fiscal years: {valid_years}. Return one answer per requested year."
+        if valid_years
+        else "Extract the most recent fiscal period available."
     )
-
+    extracted_block = (
+        f"Already extracted lines in {worksheet} (do not reuse these amounts):\n"
+        f"{already_extracted}\n\n"
+        if already_extracted else ""
+    )
     return (
         f"{year_block}\n\n"
         f"Worksheet: {worksheet}\n\n"
-        f"Additional Rules:\n{rules_block}\n\n"
+        f"Template metric instructions:\n{user_prompt}\n\n"
         f"{extracted_block}"
-        f"Metric to extract:\n{user_prompt}\n\n"
         f"Retrieved financial report context:\n{context}"
     )
