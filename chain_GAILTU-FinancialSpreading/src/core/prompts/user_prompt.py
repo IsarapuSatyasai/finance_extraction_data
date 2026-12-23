@@ -1,32 +1,31 @@
-"""Collect all metrics for defining user prompt"""
+
+"""Build the dynamic user prompt for financial metric extraction."""
+
 
 def get_user_prompt(metrics: list) -> str:
-    lines = []
-    active_worksheet = ""
-    for item in metrics:
-        if item.get("worksheet") != active_worksheet:
-            active_worksheet = item.get("worksheet", "")
-            lines.append(f"\nTable: {active_worksheet}")
+    """Format metric details for the RAG extraction prompt."""
+    if not metrics:
+        return ""
 
-        parts = [f"Variable: '{item.get('variable', '')}'"]
-        if item.get("description"):
-            parts.append(f"Description: {item['description']}")
-        if item.get("formula"):
-            parts.append(f"Formula: {item['formula']} (leave for calculation engine)")
+    prompt_sections = []
 
-        lines.append("- " + " | ".join(parts))
+    for metric in metrics:
+        worksheet = metric.get("worksheet") or ""
+        variable = metric.get("variable") or ""
+        description = metric.get("description") or ""
+        formula = metric.get("formula") or ""
 
-    return "\n".join(lines)
-    
-# def get_user_prompt(metrics: list) -> str:
-#     variables_to_extract = []
-#     active_worksheet = ""
-#     for item in metrics:
-#         if item["worksheet"] != active_worksheet:
-#             active_worksheet = item["worksheet"]
-#             variables_to_extract.append(f"Table: {item['worksheet']}")
-#         var_req = f"\n- Variable: '{item['variable']}' (Description: {item.get('description', '')})"
-#         variables_to_extract.append(var_req)
+        section = [
+            f"Worksheet: {worksheet}",
+            f"Variable: {variable}",
+        ]
 
-#     variables_list_str = "\n".join(variables_to_extract)
-#     return variables_list_str
+        if description:
+            section.append(f"Description: {description}")
+
+        if formula:
+            section.append(f"Formula: {formula}")
+
+        prompt_sections.append("\n".join(section))
+
+    return "\n\n".join(prompt_sections)
