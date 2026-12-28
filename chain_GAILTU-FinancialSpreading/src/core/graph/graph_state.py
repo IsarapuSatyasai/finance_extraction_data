@@ -25,6 +25,9 @@ class FinancialGraphState(TypedDict, total=False):
     llm: Optional[AzureChatOpenAI]
     selected_pages: List[Dict[str, Any]]
     baseline_selected_pages: List[Dict[str, Any]]
+    candidate_selected_pages: List[Dict[str, Any]]
+    llm_page_decisions: List[Dict[str, Any]]
+    review_pages: List[Dict[str, Any]]
 
     # Answers
     original_answers: List[Dict[str, Any]]

@@ -12,7 +12,7 @@
 
 # COMMAND ----------
 
-# MAGIC %pip install faiss-cpu
+# MAGIC %pip install faiss-cpu 
 # MAGIC dbutils.library.restartPython()
 
 # COMMAND ----------
@@ -204,6 +204,7 @@ result = graph.invoke({
     "pdf_source": pdf_source,
     "output_path": output_path,
     "pdf_file_name": pdf_file_name,
+    
     "errors": []
 })
 
