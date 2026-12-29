@@ -35,8 +35,8 @@ def build_graph():
     workflow.add_edge("annual_report_parser", "source_language")
     workflow.add_edge("source_language", "connect_llm")
     workflow.add_edge("connect_llm", "select_pages")
-    workflow.add_edge("select_pages", "rag_recovery")
-    workflow.add_edge("rag_recovery", "confidence_refinement")
+    workflow.add_edge("select_pages", "financial_metric_extraction")
+    workflow.add_edge("financial_metric_extraction", "confidence_refinement")
     workflow.add_edge("confidence_refinement", "create_excel_output")
     workflow.add_edge("create_excel_output", END)
 
