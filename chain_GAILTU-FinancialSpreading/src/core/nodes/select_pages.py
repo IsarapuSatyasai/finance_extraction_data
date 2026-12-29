@@ -1,3 +1,4 @@
+
 """Select relevant annual-report pages and group them by financial category.
 
 Use the CreditLens template and an LLM to identify pages containing
@@ -32,7 +33,6 @@ CATEGORY_ORDER = [
 VALID_CATEGORIES = set(CATEGORY_ORDER)
 BATCH_SIZE = 4
 MAX_PAGE_CHARACTERS = 10000
-CONFIDENCE_THRESHOLD = 0.80
 
 
 class PageDecision(BaseModel):
@@ -47,7 +47,6 @@ class PageDecision(BaseModel):
             "CreditLens financial spreading."
         )
     )
-    confidence: float = Field(ge=0, le=1)
     categories: List[str] = Field(
         default_factory=list,
         description=(
@@ -170,12 +169,6 @@ it contains financial words. Do retain relevant notes, numeric tables,
 supporting schedules, and continuation pages even when they do not
 repeat a statement title.
 
-Use confidence consistently:
-- 0.90-1.00: direct and strong evidence.
-- 0.80-0.89: sufficient evidence.
-- 0.60-0.79: uncertain; send for review.
-- 0.00-0.59: weak evidence; send for review.
-
 Do not invent categories, metrics, or evidence. If the page is not useful,
 return is_relevant=false and an empty categories list.
 """
@@ -195,6 +188,7 @@ return is_relevant=false and an empty categories list.
         "PAGES TO CLASSIFY:\n\n"
         + "\n\n".join(page_blocks)
     )
+
     return [
         SystemMessage(content=system_prompt),
         HumanMessage(content=human_prompt),
@@ -209,6 +203,7 @@ def _normalize_categories(categories):
         value = str(category).strip().lower()
         if value in VALID_CATEGORIES and value not in normalized:
             normalized.append(value)
+
     return normalized
 
 
@@ -218,12 +213,15 @@ def _build_category_index(selected_pages):
     categorized_pages = {
         category: [] for category in CATEGORY_ORDER
     }
+
     for page in selected_pages:
         for category in page.get("categories", []):
             page_numbers = categorized_pages.setdefault(category, [])
             page_number = page["page_number"]
+
             if page_number not in page_numbers:
                 page_numbers.append(page_number)
+
     return categorized_pages
 
 
@@ -239,6 +237,7 @@ def select_pages_llm(state: FinancialGraphState) -> dict:
         _to_page_record(page, index)
         for index, page in enumerate(raw_pages)
     ]
+
     empty_categories = {
         category: [] for category in CATEGORY_ORDER
     }
@@ -282,6 +281,7 @@ def select_pages_llm(state: FinancialGraphState) -> dict:
         }
 
     template_context = _build_template_context(excel_data)
+
     if not template_context:
         errors.append(
             "Page classification found no usable template variables."
@@ -300,6 +300,7 @@ def select_pages_llm(state: FinancialGraphState) -> dict:
         if callable(getattr(llm, "bind", None))
         else llm
     )
+
     structured_llm = (
         deterministic_llm.with_structured_output(BatchPageDecision)
         .with_retry(
@@ -318,6 +319,7 @@ def select_pages_llm(state: FinancialGraphState) -> dict:
 
         for page_index, page in enumerate(batch_pages, start=start):
             page_text = page["text"].strip()
+
             if not page_text:
                 page["selected"] = False
                 page["selection_status"] = "review"
@@ -331,10 +333,12 @@ def select_pages_llm(state: FinancialGraphState) -> dict:
                 pages[page_index - 1]["text"][:1500]
                 if page_index > 0 else ""
             )
+
             next_text = (
                 pages[page_index + 1]["text"][:1500]
                 if page_index + 1 < len(pages) else ""
             )
+
             batch.append({
                 "page_number": page["page_number"],
                 "text": page_text,
@@ -350,15 +354,18 @@ def select_pages_llm(state: FinancialGraphState) -> dict:
             response = structured_llm.invoke(
                 _build_messages(batch, template_context)
             )
+
             expected_numbers = {
                 item["page_number"] for item in batch
             }
+
             counts = {}
             decision_map = {}
 
             for decision in response.decisions:
                 number = decision.page_number
                 counts[number] = counts.get(number, 0) + 1
+
                 if number in expected_numbers:
                     decision_map[number] = decision
 
@@ -376,7 +383,10 @@ def select_pages_llm(state: FinancialGraphState) -> dict:
                     )
                     continue
 
-                categories = _normalize_categories(decision.categories)
+                categories = _normalize_categories(
+                    decision.categories
+                )
+
                 decision_data = decision.model_dump()
                 decision_data["categories"] = categories
                 page_decisions.append(decision_data)
@@ -386,13 +396,9 @@ def select_pages_llm(state: FinancialGraphState) -> dict:
                     "categories": categories,
                     "matched_metrics": decision.matched_metrics,
                     "selection_reason": decision.reason,
-                    "llm_confidence": decision.confidence,
                 })
 
-                if decision.confidence < CONFIDENCE_THRESHOLD:
-                    page["selection_status"] = "review"
-                    review_pages.append(page)
-                elif decision.is_relevant and categories:
+                if decision.is_relevant and categories:
                     page["selected"] = True
                     page["selection_status"] = "selected"
                     selected_pages.append(page)
@@ -404,6 +410,7 @@ def select_pages_llm(state: FinancialGraphState) -> dict:
                 f"Page classification failed for batch beginning at "
                 f"page {batch[0]['page_number']}: {exc}"
             )
+
             for item in batch:
                 page = item["page_record"]
                 page["selected"] = False
@@ -413,6 +420,7 @@ def select_pages_llm(state: FinancialGraphState) -> dict:
     selected_pages.sort(key=lambda page: page["page_number"])
     review_pages.sort(key=lambda page: page["page_number"])
     page_decisions.sort(key=lambda item: item["page_number"])
+
     categorized_pages = _build_category_index(selected_pages)
 
     print("Pages received:", len(pages))
