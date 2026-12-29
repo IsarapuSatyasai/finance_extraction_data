@@ -352,19 +352,16 @@ def select_pages_llm(state: FinancialGraphState) -> dict:
         for category in page["categories"]:
             if page["page_number"] not in categorized_pages[category]:
                 categorized_pages[category].append(page["page_number"])
-
-    print("Pages received:", len(pages))
-    print("Pages selected:", len(selected_pages))
-    print("Pages requiring review:", len(review_pages))
-    print("Pages with layout data:", sum(bool(page["layout"]) for page in pages))
     print("Categorized pages:", categorized_pages)
 
     return {
         "pdf_pages": pages,
         "selected_pages": selected_pages,
         "categorized_pages": categorized_pages,
+        "llm_page_decisions": page_decisions,
+        "review_pages": review_pages,
+        "errors": errors,
     }
-
 
 def select_pages(state: FinancialGraphState) -> dict:
     return select_pages_llm(state)
