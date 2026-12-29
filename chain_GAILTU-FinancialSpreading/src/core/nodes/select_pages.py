@@ -1,9 +1,5 @@
 
-"""Select relevant annual-report pages and group them by financial category.
-
-Use the CreditLens template and an LLM to identify pages containing
-information needed for financial spreading.
-"""
+"""Select relevant annual-report pages for financial spreading."""
 
 from collections.abc import Mapping
 from typing import List
@@ -14,7 +10,7 @@ from pydantic import BaseModel, Field
 from graph.graph_state import FinancialGraphState
 
 
-CATEGORY_ORDER = [
+CATEGORIES = [
     "company_metadata",
     "auditor_report",
     "income_statement",
@@ -30,97 +26,109 @@ CATEGORY_ORDER = [
     "financial_continuation",
 ]
 
-VALID_CATEGORIES = set(CATEGORY_ORDER)
 BATCH_SIZE = 4
 MAX_PAGE_CHARACTERS = 10000
+MAX_LAYOUT_CHARACTERS = 12000
+MAX_CONTEXT_CHARACTERS = 1500
 
 
 class PageDecision(BaseModel):
-    """Classification for one physical PDF page."""
+    """Classification result for one PDF page."""
 
-    page_number: int = Field(
-        description="Original physical PDF page number."
-    )
-    is_relevant: bool = Field(
-        description=(
-            "Whether this page contains information useful for "
-            "CreditLens financial spreading."
-        )
-    )
-    categories: List[str] = Field(
-        default_factory=list,
-        description=(
-            "One or more categories from the supplied category list. "
-            "Use financial_continuation for continuation pages."
-        ),
-    )
+    page_number: int = Field(description="Original physical PDF page number.")
+    is_relevant: bool = Field(description="Whether the page is useful for financial spreading.")
+    categories: List[str] = Field(default_factory=list)
     matched_metrics: List[str] = Field(default_factory=list)
-    reason: str = Field(
-        description="Brief explanation grounded in the page content."
-    )
+    reason: str = Field(description="Reason for the classification.")
 
 
 class BatchPageDecision(BaseModel):
-    """LLM classifications for a batch of PDF pages."""
+    """Classification results for a batch of PDF pages."""
 
     decisions: List[PageDecision] = Field(default_factory=list)
 
 
-def _to_page_record(page, index):
-    """Normalize parser output and preserve its physical page number."""
+def _normalize_page(page, index):
+    """Normalize PDF page data and preserve available layout."""
 
     if isinstance(page, Mapping):
         record = dict(page)
-        metadata = record.get("metadata")
-        text = record.get("text")
-        if text is None:
-            text = record.get("page_content", "")
+        metadata = record.get("metadata") or {}
+        text = record.get("text") or record.get("page_content", "")
     else:
         record = {}
-        metadata = getattr(page, "metadata", None)
+        metadata = getattr(page, "metadata", {}) or {}
         text = getattr(page, "page_content", "")
 
     metadata = dict(metadata) if isinstance(metadata, Mapping) else {}
 
-    def to_int(value):
+    try:
+        page_number = int(record.get("page_number") or metadata.get("page_number"))
+    except (TypeError, ValueError):
         try:
-            return int(value) if value is not None else None
+            page_number = int(metadata.get("page", index)) + 1
         except (TypeError, ValueError):
-            return None
+            page_number = index + 1
 
-    page_number = to_int(record.get("page_number"))
-    metadata_page = to_int(metadata.get("page"))
-    metadata_page_number = to_int(metadata.get("page_number"))
-
-    if page_number is not None and page_number >= 1:
-        pass
-    elif metadata_page is not None and metadata_page >= 0:
-        page_number = metadata_page + 1
-    elif metadata_page_number is not None and metadata_page_number >= 1:
-        page_number = metadata_page_number
-    else:
-        page_number = index + 1
-
-    text = str(text or "")
-    metadata["page_number"] = page_number
     record.update({
-        "text": text,
-        "page_content": text,
-        "metadata": metadata,
         "page_number": page_number,
+        "text": str(text or ""),
+        "page_content": str(text or ""),
+        "metadata": {**metadata, "page_number": page_number},
+        "layout": record.get("layout") or {},
     })
     return record
 
 
-def _build_template_context(excel_data):
-    """Create concise template context for page classification."""
+def _format_layout(page):
+    """Format headings, tables, and blocks for page classification."""
 
+    layout = page.get("layout") or {}
+    sections = []
+
+    for heading in layout.get("headings", []):
+        if isinstance(heading, Mapping):
+            heading = heading.get("text", "")
+        if heading:
+            sections.append(f"HEADING: {heading}")
+
+    for table_index, table in enumerate(layout.get("tables", []), 1):
+        if not isinstance(table, Mapping):
+            continue
+
+        sections.append(f"TABLE {table_index}")
+
+        if table.get("title"):
+            sections.append(f"TITLE: {table['title']}")
+
+        if table.get("headers"):
+            sections.append("COLUMNS: " + " | ".join(map(str, table["headers"])))
+
+        for row in table.get("rows", []):
+            if isinstance(row, Mapping):
+                row = [f"{key}: {value}" for key, value in row.items()]
+            sections.append("ROW: " + " | ".join(map(str, row)))
+
+    for block in layout.get("blocks", []):
+        if isinstance(block, Mapping):
+            text = str(block.get("text") or "").strip()
+            block_type = str(block.get("type") or "text").upper()
+            bbox = block.get("bbox")
+
+            if text:
+                position = f" [POSITION: {bbox}]" if bbox else ""
+                sections.append(f"{block_type}: {text}{position}")
+
+    return "\n".join(sections)[:MAX_LAYOUT_CHARACTERS]
+
+
+def _build_template_context(excel_data):
     return [
         {
-            "worksheet": str(metric.get("worksheet") or ""),
-            "variable": str(metric.get("variable") or ""),
-            "description": str(metric.get("description") or ""),
-            "remarks": str(metric.get("remarks") or ""),
+            "worksheet": metric.get("worksheet", ""),
+            "variable": metric.get("variable", ""),
+            "description": metric.get("description", ""),
+            "remarks": metric.get("remarks", ""),
         }
         for metric in excel_data
         if str(metric.get("variable") or "").strip()
@@ -128,65 +136,72 @@ def _build_template_context(excel_data):
 
 
 def _build_messages(batch, template_context):
-    """Build the page classification prompt."""
-
     system_prompt = f"""
-You are a financial-report analyst selecting pages for a CreditLens
-financial spreading workflow.
+You are a financial-report analyst selecting pages for CreditLens
+financial spreading.
 
-Classify every supplied PDF page using the page text, its headings,
-table structure, financial years, and the CreditLens template context.
-Do not rely only on exact keyword matches. A page can be relevant even
-when it uses different terminology from the template.
+Classify each PDF page using extracted text, headings, table structure,
+financial years, block positions, adjacent page context, and template metrics.
 
-For each page:
-- Decide whether it contains information useful for financial spreading.
-- Assign every applicable category from this exact list:
-  {", ".join(CATEGORY_ORDER)}
-- Identify template metrics that are clearly supported by the page.
-- Explain the decision briefly using evidence visible in the page text.
-- Preserve the original physical PDF page number.
-- Return exactly one decision for each supplied page.
+Do not rely only on exact keyword matches.
+
+For every page:
+- Determine whether it is relevant to financial spreading.
+- Assign applicable categories from: {", ".join(CATEGORIES)}.
+- Identify clearly supported template metrics.
+- Explain the decision using page evidence.
+- Preserve the original physical page number.
+- Return exactly one decision per page.
+
+Layout interpretation:
+- Use headings to identify statement and note sections.
+- Interpret table headers, financial years, row labels, and numeric values together.
+- Identify comparative financial information.
+- Use block positions when available to understand reading order.
+- Identify tables continuing from adjacent pages.
+- Do not classify isolated numbers without context.
+
+Retain relevant financial statements, supporting notes, numeric tables,
+accounting policies, and continuation pages.
+
+Do not classify unrelated management commentary, marketing, or governance
+content merely because it contains financial terminology.
+
+Do not invent categories, metrics, or evidence. If a page is irrelevant,
+return is_relevant=false and an empty categories list.
 
 Category guidance:
-- income_statement: primary profit/loss or comprehensive-income statements.
-- balance_sheet: primary statement of financial position.
-- cash_flow: primary cash-flow statements.
+- income_statement: profit/loss and comprehensive-income statements.
+- balance_sheet: statement of financial position.
+- cash_flow: cash-flow statements.
 - changes_in_equity: statements of changes in equity.
 - notes_income_statement, notes_balance_sheet, notes_cash_flow:
-  supporting notes and breakdowns related to those statements.
-- accounting_policies: policies and accounting bases relevant to reported
-  financial figures.
+  supporting financial statement notes.
+- accounting_policies: accounting policies relevant to financial figures.
 - financial_summary: selected financial information and multi-year summaries.
-- company_metadata: company identity and reporting-entity information.
-- auditor_report: independent auditor's report and opinion.
+- company_metadata: reporting entity information.
+- auditor_report: independent auditor's report.
 - other_financial_notes: other material financial disclosures.
-- financial_continuation: a page continuing a relevant statement or table.
-
-Do not classify generic management commentary, marketing, governance,
-or unrelated narrative as financial spreading evidence merely because
-it contains financial words. Do retain relevant notes, numeric tables,
-supporting schedules, and continuation pages even when they do not
-repeat a statement title.
-
-Do not invent categories, metrics, or evidence. If the page is not useful,
-return is_relevant=false and an empty categories list.
+- financial_continuation: continuation of relevant statements or tables.
 """
 
     page_blocks = []
-    for page in batch:
+
+    for item in batch:
+        page = item["page"]
+        layout = _format_layout(page) or "No structured layout available."
+
         page_blocks.append(
-            f"PDF PAGE: {page['page_number']}\n"
-            f"PREVIOUS PAGE: {page.get('previous_page_text', '')}\n"
-            f"NEXT PAGE: {page.get('next_page_text', '')}\n"
-            f"PAGE TEXT:\n{page['text'][:MAX_PAGE_CHARACTERS]}"
+            f"PAGE {page['page_number']}\n"
+            f"PREVIOUS PAGE:\n{item['previous']}\n"
+            f"NEXT PAGE:\n{item['next']}\n"
+            f"PAGE TEXT:\n{page['text'][:MAX_PAGE_CHARACTERS]}\n"
+            f"PAGE LAYOUT:\n{layout}"
         )
 
     human_prompt = (
-        "CREDITLENS TEMPLATE METRICS:\n"
-        f"{template_context}\n\n"
-        "PAGES TO CLASSIFY:\n\n"
-        + "\n\n".join(page_blocks)
+        f"CREDITLENS TEMPLATE METRICS:\n{template_context}\n\n"
+        "PAGES TO CLASSIFY:\n\n" + "\n\n".join(page_blocks)
     )
 
     return [
@@ -195,82 +210,27 @@ return is_relevant=false and an empty categories list.
     ]
 
 
-def _normalize_categories(categories):
-    """Keep only supported category names and remove duplicates."""
-
-    normalized = []
-    for category in categories or []:
-        value = str(category).strip().lower()
-        if value in VALID_CATEGORIES and value not in normalized:
-            normalized.append(value)
-
-    return normalized
-
-
-def _build_category_index(selected_pages):
-    """Return category-to-page-number mapping for downstream nodes."""
-
-    categorized_pages = {
-        category: [] for category in CATEGORY_ORDER
-    }
-
-    for page in selected_pages:
-        for category in page.get("categories", []):
-            page_numbers = categorized_pages.setdefault(category, [])
-            page_number = page["page_number"]
-
-            if page_number not in page_numbers:
-                page_numbers.append(page_number)
-
-    return categorized_pages
-
-
 def select_pages_llm(state: FinancialGraphState) -> dict:
-    """Classify report pages and organize relevant pages by category."""
+    """Classify PDF pages and organize relevant pages by category."""
 
     errors = list(state.get("errors", []))
-    raw_pages = state.get("pdf_pages", [])
+    pages = [
+        _normalize_page(page, index)
+        for index, page in enumerate(state.get("pdf_pages", []))
+    ]
     excel_data = state.get("excel_data", []) or []
     llm = state.get("llm")
 
-    pages = [
-        _to_page_record(page, index)
-        for index, page in enumerate(raw_pages)
-    ]
+    empty_categories = {category: [] for category in CATEGORIES}
 
-    empty_categories = {
-        category: [] for category in CATEGORY_ORDER
-    }
+    if not pages or not excel_data or llm is None:
+        if not pages:
+            errors.append("Page selection received no PDF pages.")
+        elif not excel_data:
+            errors.append("CreditLens template metrics are missing.")
+        else:
+            errors.append("Page classification LLM is unavailable.")
 
-    if not pages:
-        errors.append("Page selection received no PDF pages.")
-        return {
-            "pdf_pages": [],
-            "selected_pages": [],
-            "categorized_pages": empty_categories,
-            "llm_page_decisions": [],
-            "review_pages": [],
-            "errors": errors,
-        }
-
-    if not excel_data:
-        errors.append(
-            "Page selection requires CreditLens template metrics "
-            "in excel_data."
-        )
-        return {
-            "pdf_pages": pages,
-            "selected_pages": [],
-            "categorized_pages": empty_categories,
-            "llm_page_decisions": [],
-            "review_pages": pages,
-            "errors": errors,
-        }
-
-    if llm is None:
-        errors.append(
-            "Page classification could not run because the LLM is unavailable."
-        )
         return {
             "pdf_pages": pages,
             "selected_pages": [],
@@ -283,9 +243,7 @@ def select_pages_llm(state: FinancialGraphState) -> dict:
     template_context = _build_template_context(excel_data)
 
     if not template_context:
-        errors.append(
-            "Page classification found no usable template variables."
-        )
+        errors.append("No usable CreditLens template variables found.")
         return {
             "pdf_pages": pages,
             "selected_pages": [],
@@ -295,18 +253,10 @@ def select_pages_llm(state: FinancialGraphState) -> dict:
             "errors": errors,
         }
 
-    deterministic_llm = (
-        llm.bind(temperature=0)
-        if callable(getattr(llm, "bind", None))
-        else llm
-    )
-
     structured_llm = (
-        deterministic_llm.with_structured_output(BatchPageDecision)
-        .with_retry(
-            wait_exponential_jitter=True,
-            stop_after_attempt=3,
-        )
+        llm.bind(temperature=0)
+        .with_structured_output(BatchPageDecision)
+        .with_retry(wait_exponential_jitter=True, stop_after_attempt=3)
     )
 
     selected_pages = []
@@ -314,37 +264,21 @@ def select_pages_llm(state: FinancialGraphState) -> dict:
     page_decisions = []
 
     for start in range(0, len(pages), BATCH_SIZE):
-        batch_pages = pages[start:start + BATCH_SIZE]
         batch = []
 
-        for page_index, page in enumerate(batch_pages, start=start):
-            page_text = page["text"].strip()
+        for index in range(start, min(start + BATCH_SIZE, len(pages))):
+            page = pages[index]
 
-            if not page_text:
-                page["selected"] = False
-                page["selection_status"] = "review"
+            if not page["text"].strip():
+                page.update({"selected": False, "selection_status": "review"})
                 review_pages.append(page)
-                errors.append(
-                    f"Page {page['page_number']} has no extracted text."
-                )
+                errors.append(f"Page {page['page_number']} has no extracted text.")
                 continue
 
-            previous_text = (
-                pages[page_index - 1]["text"][:1500]
-                if page_index > 0 else ""
-            )
-
-            next_text = (
-                pages[page_index + 1]["text"][:1500]
-                if page_index + 1 < len(pages) else ""
-            )
-
             batch.append({
-                "page_number": page["page_number"],
-                "text": page_text,
-                "previous_page_text": previous_text,
-                "next_page_text": next_text,
-                "page_record": page,
+                "page": page,
+                "previous": pages[index - 1]["text"][:MAX_CONTEXT_CHARACTERS] if index else "",
+                "next": pages[index + 1]["text"][:MAX_CONTEXT_CHARACTERS] if index + 1 < len(pages) else "",
             })
 
         if not batch:
@@ -355,51 +289,43 @@ def select_pages_llm(state: FinancialGraphState) -> dict:
                 _build_messages(batch, template_context)
             )
 
-            expected_numbers = {
-                item["page_number"] for item in batch
-            }
-
-            counts = {}
-            decision_map = {}
+            expected = {item["page"]["page_number"] for item in batch}
+            decisions = {}
 
             for decision in response.decisions:
                 number = decision.page_number
-                counts[number] = counts.get(number, 0) + 1
-
-                if number in expected_numbers:
-                    decision_map[number] = decision
+                decisions.setdefault(number, []).append(decision)
 
             for item in batch:
-                page = item["page_record"]
-                number = item["page_number"]
-                decision = decision_map.get(number)
+                page = item["page"]
+                number = page["page_number"]
+                matches = decisions.get(number, [])
 
-                if decision is None or counts.get(number) != 1:
-                    page["selected"] = False
-                    page["selection_status"] = "review"
+                if len(matches) != 1 or number not in expected:
+                    page.update({"selected": False, "selection_status": "review"})
                     review_pages.append(page)
-                    errors.append(
-                        f"Page {number}: no unique valid LLM decision returned."
-                    )
+                    errors.append(f"Page {number}: invalid or missing LLM decision.")
                     continue
 
-                categories = _normalize_categories(
-                    decision.categories
-                )
+                decision = matches[0]
+                categories = list(dict.fromkeys(
+                    category.strip().lower()
+                    for category in decision.categories
+                    if category.strip().lower() in CATEGORIES
+                ))
 
                 decision_data = decision.model_dump()
                 decision_data["categories"] = categories
                 page_decisions.append(decision_data)
 
                 page.update({
-                    "selected": False,
+                    "selected": bool(decision.is_relevant and categories),
                     "categories": categories,
                     "matched_metrics": decision.matched_metrics,
                     "selection_reason": decision.reason,
                 })
 
-                if decision.is_relevant and categories:
-                    page["selected"] = True
+                if page["selected"]:
                     page["selection_status"] = "selected"
                     selected_pages.append(page)
                 else:
@@ -408,41 +334,37 @@ def select_pages_llm(state: FinancialGraphState) -> dict:
         except Exception as exc:
             errors.append(
                 f"Page classification failed for batch beginning at "
-                f"page {batch[0]['page_number']}: {exc}"
+                f"page {batch[0]['page']['page_number']}: {exc}"
             )
 
             for item in batch:
-                page = item["page_record"]
-                page["selected"] = False
-                page["selection_status"] = "review"
+                page = item["page"]
+                page.update({"selected": False, "selection_status": "review"})
                 review_pages.append(page)
 
     selected_pages.sort(key=lambda page: page["page_number"])
     review_pages.sort(key=lambda page: page["page_number"])
     page_decisions.sort(key=lambda item: item["page_number"])
 
-    categorized_pages = _build_category_index(selected_pages)
+    categorized_pages = {category: [] for category in CATEGORIES}
+
+    for page in selected_pages:
+        for category in page["categories"]:
+            if page["page_number"] not in categorized_pages[category]:
+                categorized_pages[category].append(page["page_number"])
 
     print("Pages received:", len(pages))
     print("Pages selected:", len(selected_pages))
     print("Pages requiring review:", len(review_pages))
-    print(
-        "Selected page numbers:",
-        [page["page_number"] for page in selected_pages],
-    )
+    print("Pages with layout data:", sum(bool(page["layout"]) for page in pages))
     print("Categorized pages:", categorized_pages)
 
     return {
         "pdf_pages": pages,
         "selected_pages": selected_pages,
         "categorized_pages": categorized_pages,
-        "llm_page_decisions": page_decisions,
-        "review_pages": review_pages,
-        "errors": errors,
     }
 
 
 def select_pages(state: FinancialGraphState) -> dict:
-    """Compatibility entry point used by the existing graph workflow."""
-
     return select_pages_llm(state)
