@@ -20,9 +20,9 @@ from custom_lcel_components.retrieval import retrieve_from_llama_store
 from graph.graph_state import FinancialGraphState
 from models import MultiYearExtractionResponse
 from nodes.answer_questions import detect_years, normalize_answer_sign
-from prompts.rag_recovery_prompt import (
-    RAG_RECOVERY_SYSTEM_PROMPT,
-    build_rag_recovery_user_prompt,
+from prompts.rag_prompt import (
+    RAG_SYSTEM_PROMPT,
+    build_rag_user_prompt,
 )
 from prompts.user_prompt import get_user_prompt
 

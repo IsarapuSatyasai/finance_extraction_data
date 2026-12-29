@@ -1,15 +1,19 @@
 """Graph state for financial spreading"""
 
-from typing import List, Dict, Any, Optional
-from typing_extensions import TypedDict
+from typing import Any, Dict, List, Optional
 from langchain_openai import AzureChatOpenAI
+from typing_extensions import TypedDict
 
-class Metric(TypedDict):
+
+class Metric(TypedDict, total=False):
     worksheet: str
+    row_id: Optional[int]
     variable: str
-    description: str
-    formula: str | None
-    remarks: str | None
+    description: Optional[str]
+    formula: Optional[str]
+    remarks: Optional[str]
+    additional_rules: Optional[str]
+
 
 class FinancialGraphState(TypedDict, total=False):
     # Input
@@ -18,18 +22,21 @@ class FinancialGraphState(TypedDict, total=False):
     output_path: str
     pdf_file_name: str
 
-    # Intermediate
+    # Parsed document and template
     excel_data: List[Metric]
     pdf_pages: List[Dict[str, Any]]
     source_language: str
-    llm: Optional[AzureChatOpenAI]
+
+    # Page selection
     selected_pages: List[Dict[str, Any]]
-    baseline_selected_pages: List[Dict[str, Any]]
-    candidate_selected_pages: List[Dict[str, Any]]
+    categorized_pages: Dict[str, List[int]]
     llm_page_decisions: List[Dict[str, Any]]
     review_pages: List[Dict[str, Any]]
 
-    # Answers
+    # LLM
+    llm: Optional[AzureChatOpenAI]
+
+    # Extraction results
     original_answers: List[Dict[str, Any]]
     refined_answers: List[Dict[str, Any]]
     answers: List[Dict[str, Any]]
@@ -38,16 +45,9 @@ class FinancialGraphState(TypedDict, total=False):
 
     # RAG
     rag_collection_name: Optional[str]
-    rag_config: Optional[Dict[str, Any]]  # chain config returned by build_index, reused for retrieval
     use_rag: bool
 
-    # Control
+    # Workflow control
     refinement_attempt: int
-    errors: List[str]
     extraction_completed: bool
-    categorized_pages: Dict[str, List[int]]
-
-    # RAG fields
-    rag_collection_name: Optional[str]
-    use_rag: bool
-    rag_context: Optional[str]
+    errors: List[str]

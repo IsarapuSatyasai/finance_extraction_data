@@ -5,7 +5,7 @@
 from typing import Any, Dict, List, Optional
 
 
-RAG_RECOVERY_SYSTEM_PROMPT = """
+RAG_SYSTEM_PROMPT = """
 You are a senior financial spreading analyst responsible for extracting
 financial information from annual reports and mapping it into a financial
 spreading template.
@@ -236,7 +236,7 @@ def get_metric_additional_rules(
     return ""
 
 
-def build_rag_recovery_user_prompt(
+def build_rag_user_prompt(
     user_prompt: str,
     years: List[Optional[int]],
     context: str,

@@ -227,7 +227,7 @@ def _build_category_index(selected_pages):
     return categorized_pages
 
 
-def select_pages(state: FinancialGraphState) -> dict:
+def select_pages_llm(state: FinancialGraphState) -> dict:
     """Classify report pages and organize relevant pages by category."""
 
     errors = list(state.get("errors", []))
@@ -434,7 +434,7 @@ def select_pages(state: FinancialGraphState) -> dict:
     }
 
 
-def select_pages_llm(state: FinancialGraphState) -> dict:
+def select_pages(state: FinancialGraphState) -> dict:
     """Compatibility entry point used by the existing graph workflow."""
 
-    return select_pages(state)
+    return select_pages_llm(state)
