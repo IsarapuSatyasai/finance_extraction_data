@@ -1,4 +1,3 @@
-
 """Read CreditLens template metrics and extraction instructions."""
 
 import pandas as pd
@@ -54,7 +53,7 @@ def read_creditlens_template(state: FinancialGraphState) -> dict:
                     "formula": _get_cell_value(row, "Formula"),
                     "remarks": _get_cell_value(row, "Remarks"),
                     "additional_rules": _get_cell_value(
-                        row, "Additional Rules"
+                        row, "Additional_Rules"
                     ),
                 }
 

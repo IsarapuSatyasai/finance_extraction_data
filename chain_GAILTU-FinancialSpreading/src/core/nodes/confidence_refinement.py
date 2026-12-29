@@ -83,7 +83,14 @@ def _select_metrics_for_refinement(
             metric.get("confidence", 0.0)
         )
 
-        if confidence > 0:
+        answer_value = str(
+            metric.get("answer") or ""
+        ).strip().upper()
+
+        if (
+            confidence > 0
+            or answer_value in {"", "N/A", "NA", "NONE", "NULL"}
+        ):
             metrics.append(metric)
 
     return metrics

@@ -108,7 +108,14 @@ def create_excel_output(state: FinancialGraphState):
         for year in years:
             year_answers = answers_by_year.get(year, [])
             match = next(
-                (a for a in year_answers if a.get("variable") == variable),
+                (
+                    answer
+                    for answer in year_answers
+                    if (
+                        answer.get("worksheet") == worksheet
+                        and answer.get("variable") == variable
+                    )
+                ),
                 {},
             )
             prefix = f"{year}_" if year is not None else ""

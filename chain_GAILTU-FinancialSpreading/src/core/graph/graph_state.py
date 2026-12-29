@@ -7,7 +7,7 @@ from typing_extensions import TypedDict
 
 class Metric(TypedDict, total=False):
     worksheet: str
-    row_id: Optional[int]
+    row_id: Any
     variable: str
     description: Optional[str]
     formula: Optional[str]
@@ -40,8 +40,8 @@ class FinancialGraphState(TypedDict, total=False):
     original_answers: List[Dict[str, Any]]
     refined_answers: List[Dict[str, Any]]
     answers: List[Dict[str, Any]]
-    years: List[int]
-    answers_by_year: Dict[int, List[Dict[str, Any]]]
+    years: List[Optional[int]]
+    answers_by_year: Dict[Optional[int], List[Dict[str, Any]]]
 
     # RAG
     rag_collection_name: Optional[str]

@@ -1,6 +1,4 @@
-
-
-"""Generic RAG recovery prompts for financial spreading extraction."""
+"""Financial metric extraction prompts."""
 
 from typing import Any, Dict, List, Optional
 

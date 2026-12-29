@@ -55,7 +55,7 @@ class Settings:
     llm_top_p: float = 1.0
     llm_seed: int = 1234
 
-    # --- RAG core ---
+    # --- RAG ---
     rag_llm_model: str = "gpt-5.4"
     rag_embedding_model: str = "text-embedding-3-large"
     rag_similarity_top_k: int = 12          # candidate pool before rerank

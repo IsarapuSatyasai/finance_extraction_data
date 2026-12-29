@@ -215,13 +215,22 @@ def _deduplicate_documents(
 ) -> List[Dict[str, str]]:
     seen = set()
     unique = []
+
     for document in documents:
-        key = document["text"].strip().casefold()
-        if key and key not in seen:
+        metadata = _parse_chunk_metadata(document)
+        key = (
+            document["text"].strip().casefold(),
+            metadata.get("page_number", metadata.get("page_no")),
+            metadata.get("source"),
+            metadata.get("chunk_type"),
+            metadata.get("section"),
+        )
+
+        if key[0] and key not in seen:
             seen.add(key)
             unique.append(document)
-    return unique
 
+    return unique
 
 def _build_metric_query(metric: Dict[str, Any]) -> str:
     parts = [
@@ -287,18 +296,37 @@ def _rerank_chunks(
     if not chunks:
         return []
 
-    model = _get_reranker(model_name)
-    pairs = [(question, chunk["text"]) for chunk in chunks]
-    scores = model.predict(pairs)
+    try:
+        model = _get_reranker(model_name)
+        pairs = [(question, chunk["text"]) for chunk in chunks]
+        scores = model.predict(pairs)
 
-    ranked = []
-    for chunk, score in zip(chunks, scores):
-        item = dict(chunk)
-        item["rerank_score"] = float(score)
-        ranked.append(item)
+        ranked = []
 
-    ranked.sort(key=lambda item: item["rerank_score"], reverse=True)
-    return ranked[:top_n]
+        for chunk, score in zip(chunks, scores):
+            item = dict(chunk)
+            item["rerank_score"] = float(score)
+            ranked.append(item)
+
+        ranked.sort(
+            key=lambda item: item["rerank_score"],
+            reverse=True,
+        )
+
+        return ranked[:top_n]
+
+    except Exception:
+        logger.exception(
+            "Reranking unavailable; using retrieval similarity scores."
+        )
+
+        return sorted(
+            chunks,
+            key=lambda item: _safe_float(
+                item.get("similarity_score")
+            ),
+            reverse=True,
+        )[:top_n]
 
 
 def _format_evidence(chunks: List[Dict[str, Any]]) -> str:
@@ -504,7 +532,7 @@ def _extract_metric(
                     item["retrieved_chunks"] = chunks
 
         context = _format_evidence(chunks)
-        prompt = build_rag_recovery_user_prompt(
+        prompt = build_rag_user_prompt(
             user_prompt=get_user_prompt([metric]),
             years=years,
             context=context,
@@ -517,7 +545,7 @@ def _extract_metric(
             metric=metric,
         )
         response: MultiYearExtractionResponse = structured_llm.invoke([
-            ("system", RAG_RECOVERY_SYSTEM_PROMPT),
+            ("system", RAG_SYSTEM_PROMPT),
             ("human", prompt),
         ])
         errors.extend(response.errors or [])
@@ -544,7 +572,9 @@ def _extract_metric(
         )
 
 
-def rag_recovery(state: FinancialGraphState) -> Dict[str, Any]:
+def extract_financial_metrics(
+    state: FinancialGraphState,
+) -> Dict[str, Any]:
     """Run retrieval-grounded extraction for every template metric."""
     settings = get_settings()
     errors = list(state.get("errors", []) or [])
