@@ -55,6 +55,17 @@ CALCULATED_METRICS = {
     "dividends and adjustments",
 }
 
+CALCULATED_METRICS = {
+    "gross income",
+    "sustainable ebitda",
+    "ebitda",
+    "ebit",
+    "ebt",
+    "net income before extraordinaries",
+    "net income",
+    "dividends and adjustments",
+}
+
 METRIC_SYNONYM_GROUPS = [
     ("revenue", "turnover", "sales"),
     ("total revenue", "total sales", "total turnover"),
