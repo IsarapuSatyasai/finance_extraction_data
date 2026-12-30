@@ -1,6 +1,6 @@
+
 """Select relevant annual-report pages for financial spreading."""
 
-import logging
 from collections.abc import Mapping
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -9,13 +9,10 @@ from pydantic import BaseModel, Field
 from graph.graph_state import FinancialGraphState
 from nodes.utils.financial_helpers import CATEGORIES
 
-logger = logging.getLogger(__name__)
-
 BATCH_SIZE = 4
 MAX_PAGE_CHARACTERS = 10000
 MAX_LAYOUT_CHARACTERS = 12000
 MAX_CONTEXT_CHARACTERS = 1500
-FALLBACK_CATEGORY = "other_financial_notes"
 
 
 class PageDecision(BaseModel):
@@ -25,7 +22,7 @@ class PageDecision(BaseModel):
         description="Original physical PDF page number."
     )
     is_relevant: bool = Field(
-        description="Whether the page is useful for financial spreading."
+        description="Whether the page supports CreditLens financial spreading."
     )
     categories: list[str] = Field(default_factory=list)
     matched_metrics: list[str] = Field(default_factory=list)
@@ -52,11 +49,7 @@ def _normalize_page(page, index):
         text = getattr(page, "page_content", "")
 
     metadata = dict(metadata) if isinstance(metadata, Mapping) else {}
-
-    page_number = (
-        record.get("page_number")
-        or metadata.get("page_number")
-    )
+    page_number = record.get("page_number") or metadata.get("page_number")
 
     try:
         page_number = int(page_number)
@@ -71,10 +64,7 @@ def _normalize_page(page, index):
         "page_number": page_number,
         "text": text,
         "page_content": text,
-        "metadata": {
-            **metadata,
-            "page_number": page_number,
-        },
+        "metadata": {**metadata, "page_number": page_number},
         "layout": record.get("layout") or {},
     })
     return record
@@ -115,19 +105,17 @@ def _format_layout(page):
             continue
 
         text = str(block.get("text") or "").strip()
-        if not text:
-            continue
-
-        block_type = str(block.get("type") or "text").upper()
-        bbox = block.get("bbox")
-        position = f" [POSITION: {bbox}]" if bbox else ""
-        sections.append(f"{block_type}: {text}{position}")
+        if text:
+            block_type = str(block.get("type") or "text").upper()
+            bbox = block.get("bbox")
+            position = f" [POSITION: {bbox}]" if bbox else ""
+            sections.append(f"{block_type}: {text}{position}")
 
     return "\n".join(sections)[:MAX_LAYOUT_CHARACTERS]
 
 
 def _build_template_context(excel_data):
-    """Prepare template metrics to guide page classification."""
+    """Prepare CreditLens template metrics for page classification."""
     fields = (
         "worksheet",
         "variable",
@@ -145,56 +133,63 @@ def _build_template_context(excel_data):
 
 
 def _build_messages(batch, template_context):
-    """Build classification instructions and page context."""
+    """Build the LLM classification prompt and page context."""
     system_prompt = f"""
-You are a financial-report analyst selecting pages for CreditLens
-financial spreading.
+You are an expert financial-report analyst selecting PDF pages
+for CreditLens financial spreading.
 
-Classify each PDF page using extracted text, headings, table structure,
-financial years, block positions, adjacent page context, and template metrics.
-Do not rely only on exact keyword matches.
+Classify each page using its text, headings, table structure,
+financial years, numeric values, layout, adjacent page context,
+and CreditLens template metrics. Do not rely only on keywords.
 
-For every page:
-- Determine whether it is relevant to financial spreading.
-- Assign applicable categories from: {", ".join(CATEGORIES)}.
-- Identify clearly supported template metrics.
-- Explain the decision using page evidence.
-- Preserve the original physical page number.
-- Return exactly one decision per page.
+AVAILABLE CATEGORIES:
+{", ".join(CATEGORIES)}
 
-Layout interpretation:
-- Use headings to identify statement and note sections.
-- Interpret table headers, financial years, row labels, and numeric values.
-- Identify comparative financial information.
-- Use block positions to understand reading order.
-- Identify tables continuing from adjacent pages.
-- Do not classify isolated numbers without context.
+CATEGORY DEFINITIONS:
+- report_metadata: Company details, reporting period, currency,
+  reporting basis, and general report information.
+- fixed_and_non_current_assets: Property, plant and equipment,
+  intangible assets, investments, and other non-current assets.
+- current_assets: Cash, receivables, inventories, and other
+  short-term assets.
+- net_worth: Share capital, reserves, retained earnings,
+  and other equity components.
+- other_risk_bearing_capital: Subordinated debt and other
+  capital instruments bearing financial risk.
+- provisions: Employee benefit provisions, tax provisions,
+  and other provisions.
+- long_term_liabilities: Borrowings and other non-current liabilities.
+- current_liabilities: Trade payables, short-term borrowings,
+  and other current liabilities.
+- off_balance_sheet_liabilities: Guarantees, commitments,
+  contingent liabilities, and other off-balance-sheet exposures.
+- income_statement: Revenue, expenses, operating results,
+  profit or loss, and related income statement disclosures.
 
-Retain relevant financial statements, supporting notes, numeric tables,
-accounting policies, and continuation pages.
-
-Do not classify unrelated management commentary, marketing, or governance
-content merely because it contains financial terminology.
-
-Use template additional_rules and formulas to identify relevant supporting
-pages. Do not interpret a rule as evidence that a metric appears on a page.
-
-Do not invent categories, metrics, or evidence. If a page is irrelevant,
-return is_relevant=false and an empty categories list.
-
-Category guidance:
-- income_statement: profit/loss and comprehensive-income statements.
-- balance_sheet: statement of financial position.
-- cash_flow: cash-flow statements.
-- changes_in_equity: statements of changes in equity.
-- notes_income_statement, notes_balance_sheet, notes_cash_flow:
-  supporting financial statement notes.
-- accounting_policies: accounting policies relevant to financial figures.
-- financial_summary: selected financial information and multi-year summaries.
-- company_metadata: reporting entity information.
-- auditor_report: independent auditor's report.
-- other_financial_notes: other material financial disclosures.
-- financial_continuation: continuation of relevant statements or tables.
+CLASSIFICATION RULES:
+1. Return exactly one decision for every supplied page.
+2. Preserve the original physical PDF page number.
+3. Assign one or more categories from the available category list.
+4. Use the worksheet categories to classify both financial statements
+   and their supporting notes. Do not create separate note categories.
+5. A page may belong to multiple categories when its content
+   supports multiple CreditLens worksheets.
+6. Identify template metrics only when supported by page evidence.
+7. Use table headers, row labels, financial years, and numeric
+   values together when interpreting financial information.
+8. Use adjacent pages to identify continued tables and sections.
+9. Use template formulas and additional_rules to recognize
+   supporting disclosures, but do not treat them as evidence
+   that a metric appears on the page.
+10. Retain relevant financial statements, supporting notes,
+    accounting policies, financial tables, and continuation pages.
+11. Exclude unrelated marketing, general commentary, and governance
+    content unless it contains material financial information.
+12. Do not infer financial values, metrics, or categories.
+13. If a page is irrelevant, return is_relevant=false and
+    an empty categories list.
+14. If a page is relevant, provide at least one valid category.
+15. Use only the exact category names provided above.
 """
 
     page_blocks = []
@@ -216,11 +211,11 @@ Category guidance:
         "PAGES TO CLASSIFY:\n\n"
         + "\n\n".join(page_blocks)
     )
+
     return [
         SystemMessage(content=system_prompt),
         HumanMessage(content=human_prompt),
     ]
-
 
 
 def select_pages(state: FinancialGraphState) -> dict:
@@ -233,35 +228,23 @@ def select_pages(state: FinancialGraphState) -> dict:
     llm = state.get("llm")
     errors = list(state.get("errors") or [])
     categorized_pages = {category: [] for category in CATEGORIES}
+    selected_pages = []
 
     if not pages or not excel_data or llm is None:
-        if not pages:
-            reason = "no PDF pages supplied."
-        elif not excel_data:
-            reason = "no template metrics supplied."
-        else:
-            reason = "LLM is unavailable."
-
-        errors.append(f"Page selection skipped: {reason}")
-        print(f"Page selection skipped: {reason}")
-
+        errors.append("Page selection skipped: missing pages, template metrics, or LLM.")
         return {
             "pdf_pages": pages,
-            "selected_pages": [],
+            "selected_pages": selected_pages,
             "categorized_pages": categorized_pages,
             "errors": errors,
         }
 
     template_context = _build_template_context(excel_data)
     if not template_context:
-        errors.append(
-            "Page selection skipped: no usable template metrics supplied."
-        )
-        print("Page selection skipped: no usable template metrics supplied.")
-
+        errors.append("Page selection skipped: no usable template metrics.")
         return {
             "pdf_pages": pages,
-            "selected_pages": [],
+            "selected_pages": selected_pages,
             "categorized_pages": categorized_pages,
             "errors": errors,
         }
@@ -274,8 +257,6 @@ def select_pages(state: FinancialGraphState) -> dict:
             stop_after_attempt=3,
         )
     )
-
-    selected_pages = []
 
     for start in range(0, len(pages), BATCH_SIZE):
         batch = []
@@ -307,9 +288,7 @@ def select_pages(state: FinancialGraphState) -> dict:
             decisions = {}
 
             for decision in response.decisions:
-                decisions.setdefault(decision.page_number, []).append(
-                    decision
-                )
+                decisions.setdefault(decision.page_number, []).append(decision)
 
             for item in batch:
                 page = item["page"]
@@ -334,7 +313,10 @@ def select_pages(state: FinancialGraphState) -> dict:
                 if not decision.is_relevant:
                     categories = []
                 elif not categories:
-                    categories = [FALLBACK_CATEGORY]
+                    errors.append(
+                        f"Page {page_number}: relevant page returned no valid category."
+                    )
+                    continue
 
                 page.update({
                     "selected": bool(decision.is_relevant),
@@ -347,46 +329,19 @@ def select_pages(state: FinancialGraphState) -> dict:
                     selected_pages.append(page)
 
         except Exception as exc:
-            logger.exception(
-                "Page classification failed for batch starting at index %s.",
-                start,
-            )
             errors.append(
-                f"Page classification failed for batch "
-                f"starting at index {start}: {exc}"
+                f"Page classification failed for batch starting at "
+                f"index {start}: {exc}"
             )
 
     selected_pages.sort(key=lambda page: page["page_number"])
 
-    print("\n" + "=" * 60)
-    print("PAGE SELECTION RESULTS")
-    print("=" * 60)
-    print(f"Total PDF pages: {len(pages)}")
-    print(f"Total selected pages: {len(selected_pages)}")
-    print(f"Total selected pages: {len(selected_pages)}")
-    print("Selected pages:")
-
     for page in selected_pages:
-      print(page)
+        for category in page["categories"]:
+            categorized_pages[category].append(page["page_number"])
 
-    for page in selected_pages:
-        print(
-            f"Page {page['page_number']} | "
-            f"Categories: {page['categories']} | "
-            f"Matched metrics: {page['matched_metrics']}"
-        )
-
-    print("\nCategorized pages:")
-    for category, page_numbers in categorized_pages.items():
-        page_numbers.extend(
-            page["page_number"]
-            for page in selected_pages
-            if category in page["categories"]
-        )
-        if page_numbers:
-            print(f"{category}: {page_numbers}")
-
-    print("=" * 60 + "\n")
+    print("Selected pages:", selected_pages)
+    print("Category list:", categorized_pages)
 
     return {
         "pdf_pages": pages,

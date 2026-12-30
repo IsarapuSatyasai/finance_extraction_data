@@ -29,19 +29,16 @@ TABLE_DELIMITER_RE = re.compile(r"\t|\|| {2,}")
 MISSING_VALUES = {"", "N/A", "NA", "NONE", "NULL"}
 
 CATEGORIES = [
-    "company_metadata",
-    "auditor_report",
+    "report_metadata",
+    "fixed_and_non_current_assets",
+    "current_assets",
+    "net_worth",
+    "other_risk_bearing_capital",
+    "provisions",
+    "long_term_liabilities",
+    "current_liabilities",
+    "off_balance_sheet_liabilities",
     "income_statement",
-    "balance_sheet",
-    "cash_flow",
-    "changes_in_equity",
-    "notes_income_statement",
-    "notes_balance_sheet",
-    "notes_cash_flow",
-    "accounting_policies",
-    "financial_summary",
-    "other_financial_notes",
-    "financial_continuation",
 ]
 
 CALCULATED_METRICS = {
