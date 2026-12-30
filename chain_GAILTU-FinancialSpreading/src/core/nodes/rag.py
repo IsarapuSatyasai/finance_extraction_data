@@ -1,11 +1,4 @@
-
-"""Extract financial metrics from annual reports using embedding retrieval.
-
-The node indexes PDF page chunks with the configured embedding model,
-retrieves relevant evidence for each template metric, and extracts
-matching financial values deterministically. Results are organised by
-financial year and retain their supporting page and source evidence.
-"""
+"""Extract financial metrics from annual reports using embedding retrieval."""
 
 import json
 import logging
@@ -16,44 +9,76 @@ from config import get_settings
 from custom_lcel_components.indexing import index_chunks_llama
 from custom_lcel_components.retrieval import retrieve_from_llama_store
 from graph.graph_state import FinancialGraphState
-from nodes.answer_questions import detect_years, normalize_answer_sign
+from prompts.selected_keywords import METRIC_SYNONYM_GROUPS
+from utils.financial_helpers import (
+    detect_years,
+    normalize_answer_sign,
+    YEAR_RE,
+    NUMBER_RE,
+    TABLE_DELIMITER_RE,
+    MISSING_VALUES,
+)
 
 logger = logging.getLogger(__name__)
 
-YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
-NUMBER_RE = re.compile(
-    r"\(?-?\d[\d,]*(?:\.\d+)?%?\)?"
-)
-TABLE_DELIMITER_RE = re.compile(r"\t|\|| {2,}")
-MISSING_VALUES = {"", "N/A", "NA", "NONE", "NULL"}
 MAX_CHUNK_SIZE = 1800
 MAX_TABLE_ROWS = 24
+MIN_LABEL_SCORE = 0.5
 
 
 def _normalise(value):
-    """Normalise labels for reliable text matching."""
-    value = re.sub(r"[_\-–—/]+", " ", str(value or "").casefold())
-    return re.sub(r"[^a-z0-9 ]+", " ", value).strip()
+    """Normalize text for consistent metric and label comparisons."""
+    value = str(value or "").casefold()
+    value = re.sub(r"[^a-z0-9]+", " ", value)
+    return " ".join(value.split())
 
 
-def _label_score(label, variable):
-    """Measure the lexical match between a source label and metric."""
+def _metric_aliases(metric):
+    """Return the metric name and its configured synonyms."""
+    variable = str(metric.get("variable") or "").strip()
+    normalized = _normalise(variable)
+    aliases = [variable]
+
+    for group in METRIC_SYNONYM_GROUPS:
+        if normalized in {_normalise(term) for term in group}:
+            aliases.extend(group)
+
+    return list(dict.fromkeys(
+        alias for alias in aliases if str(alias).strip()
+    ))
+
+
+def _label_score(label, metric):
+    """Score a source label against the metric name and synonyms."""
     source = _normalise(label)
-    target = _normalise(variable)
-
-    if not source or not target:
+    if not source:
         return 0.0
-    if source == target:
-        return 1.0
-    if source in target or target in source:
-        return 0.9
 
-    source_terms = set(source.split())
-    target_terms = set(target.split())
-    return len(source_terms & target_terms) / len(source_terms | target_terms)
+    best_score = 0.0
+
+    for alias in _metric_aliases(metric):
+        target = _normalise(alias)
+        if not target:
+            continue
+
+        if source == target:
+            score = 1.0
+        elif source in target or target in source:
+            score = 0.9
+        else:
+            source_terms = set(source.split())
+            target_terms = set(target.split())
+            score = len(source_terms & target_terms) / len(
+                source_terms | target_terms
+            )
+
+        best_score = max(best_score, score)
+
+    return best_score
 
 
 def _make_chunk(text, page_number, source, chunk_type):
+    """Create a searchable chunk with its source metadata."""
     metadata = {
         "page_number": page_number,
         "source": source,
@@ -66,15 +91,18 @@ def _make_chunk(text, page_number, source, chunk_type):
 
 
 def _prepare_documents(pages):
-    """Split report pages into bounded financial-table and narrative chunks."""
+    """Split report pages into bounded table and narrative chunks."""
     documents = []
     seen = set()
 
     def add_chunk(text, page_number, source, chunk_type):
-        if not text.strip():
+        text = text.strip()
+        if not text:
             return
+
         chunk = _make_chunk(text, page_number, source, chunk_type)
-        key = (chunk["text"].casefold(), chunk["metadata"])
+        key = (text.casefold(), chunk["metadata"])
+
         if key not in seen:
             seen.add(key)
             documents.append(chunk)
@@ -93,6 +121,7 @@ def _prepare_documents(pages):
             continue
 
         metadata = page.get("metadata") or {}
+
         try:
             page_number = int(
                 page.get(
@@ -103,9 +132,14 @@ def _prepare_documents(pages):
         except (TypeError, ValueError):
             page_number = index
 
-        source = str(page.get("source") or "annual_report")
+        source = str(
+            page.get("source")
+            or metadata.get("source")
+            or "annual_report"
+        )
+
         table_lines = []
-        narrative = []
+        narrative_lines = []
 
         def flush_table():
             for start in range(0, len(table_lines), MAX_TABLE_ROWS):
@@ -119,27 +153,32 @@ def _prepare_documents(pages):
 
         def flush_narrative():
             current = ""
-            for line in narrative:
+
+            for line in narrative_lines:
                 candidate = f"{current} {line}".strip()
+
                 if current and len(candidate) > MAX_CHUNK_SIZE:
                     add_chunk(current, page_number, source, "narrative")
                     current = line
                 else:
                     current = candidate
+
             if current:
                 add_chunk(current, page_number, source, "narrative")
-            narrative.clear()
+
+            narrative_lines.clear()
 
         for line in text.splitlines():
             line = line.strip()
+
             if not line:
                 flush_table()
                 flush_narrative()
                 continue
 
-            numeric_tokens = NUMBER_RE.findall(line)
+            numeric_count = len(NUMBER_RE.findall(line))
             is_table = bool(TABLE_DELIMITER_RE.search(line)) or (
-                len(numeric_tokens) >= 2 and len(line.split()) >= 3
+                numeric_count >= 2 and len(line.split()) >= 3
             )
 
             if is_table:
@@ -147,7 +186,7 @@ def _prepare_documents(pages):
                 table_lines.append(line)
             else:
                 flush_table()
-                narrative.append(line)
+                narrative_lines.append(line)
 
         flush_table()
         flush_narrative()
@@ -164,214 +203,281 @@ def _metric_query(metric):
         "additional_rules",
         "worksheet",
     )
-    return " ".join(
+    parts = [
         str(metric.get(field) or "").replace("_", " ")
         for field in fields
         if str(metric.get(field) or "").strip()
-    )
+    ]
+    parts.extend(_metric_aliases(metric))
+    return " ".join(dict.fromkeys(parts))
 
 
 def _retrieve_chunks(query, collection_name, settings):
-    """Retrieve relevant chunks from the existing vector-store interface."""
+    """Retrieve relevant chunks from the vector store."""
     results = retrieve_from_llama_store(
         {
             "question": query,
             "collection_name": collection_name,
         },
         embedding_model_name=settings.rag_embedding_model,
-        similarity_top_k=max(int(settings.rag_similarity_top_k or 12), 1),
+        similarity_top_k=max(
+            int(settings.rag_similarity_top_k or 12), 1
+        ),
         hybrid_search_args=None,
     )
 
     chunks = []
+
     for result in results or []:
-        content = str(result.get("text") or result.get("content") or "").strip()
+        content = str(
+            result.get("text") or result.get("content") or ""
+        ).strip()
         if not content:
             continue
 
         metadata = result.get("metadata") or {}
+
         if isinstance(metadata, str):
             try:
                 metadata = json.loads(metadata)
             except json.JSONDecodeError:
                 metadata = {}
 
+        if not isinstance(metadata, dict):
+            metadata = {}
+
         try:
             page_number = int(metadata.get("page_number", -1))
         except (TypeError, ValueError):
             page_number = -1
 
+        try:
+            similarity = float(result.get("similarity_score") or 0)
+        except (TypeError, ValueError):
+            similarity = 0.0
+
         chunks.append({
             "content": content,
             "page_number": page_number,
             "chunk_type": metadata.get("chunk_type", "unknown"),
-            "similarity_score": float(result.get("similarity_score") or 0),
+            "similarity_score": max(0.0, min(1.0, similarity)),
         })
 
     return chunks
 
 
 def _split_cells(line):
-    """Split a table row using its visible column delimiters."""
+    """Split a table row into its visible columns."""
     if "|" in line:
         cells = line.split("|")
     elif "\t" in line:
         cells = line.split("\t")
     else:
         cells = re.split(r"\s{2,}", line)
+
     return [cell.strip() for cell in cells]
 
 
 def _table_year_columns(lines):
-    """Map reported years to their table column positions."""
+    """Find year positions in table header rows."""
     columns = {}
-    for line in lines[:5]:
+
+    for line in lines:
         for index, cell in enumerate(_split_cells(line)):
-            match = YEAR_RE.search(cell)
-            if match:
-                columns[int(match.group())] = index
+            for match in YEAR_RE.findall(cell):
+                year = int(match)
+                if 1900 <= year <= 2035:
+                    columns[year] = index
+
     return columns
 
 
+def _rule_exclusions(metric):
+    """Extract explicit exclusion phrases from additional rules."""
+    rules = str(metric.get("additional_rules") or "")
+    pattern = (
+        r"(?:exclude|excluding|do not include|must not include)"
+        r"\s*:?\s*([^.;\n]+)"
+    )
+    return [
+        match.group(1).strip(" :,-")
+        for match in re.finditer(pattern, rules, re.IGNORECASE)
+        if match.group(1).strip(" :,-")
+    ]
+
+
+def _passes_rules(source_label, metric):
+    """Reject source labels covered by explicit exclusion rules."""
+    source = _normalise(source_label)
+
+    return not any(
+        _normalise(exclusion) in source
+        for exclusion in _rule_exclusions(metric)
+        if _normalise(exclusion)
+    )
+
+
 def _extract_table_value(lines, metric, year):
-    """Find a matching table row and return its value for the requested year."""
+    """Extract a metric value from a matching table row."""
     year_columns = _table_year_columns(lines)
+
     if year is not None and year not in year_columns:
         return None
 
     best = None
-    best_score = 0.0
+    best_score = MIN_LABEL_SCORE
 
     for line in lines:
         cells = _split_cells(line)
         if len(cells) < 2:
             continue
 
-        score = _label_score(cells[0], metric.get("variable"))
-        if score < 0.5 or score <= best_score:
+        if year is None:
+            label = cells[0]
+            value_cells = cells[1:]
+        else:
+            column = year_columns[year]
+            if column >= len(cells):
+                continue
+
+            label_cells = [
+                cell for index, cell in enumerate(cells)
+                if index < column and cell
+                and not NUMBER_RE.search(cell)
+            ]
+            if not label_cells:
+                continue
+
+            label = label_cells[0]
+            value_cells = [cells[column]]
+
+        score = _label_score(label, metric)
+        if score <= best_score or not _passes_rules(label, metric):
             continue
 
-        if year is not None:
-            column = year_columns[year]
-            values = [cells[column]] if column < len(cells) else []
-        else:
-            values = cells[1:]
+        numbers = [
+            number
+            for cell in value_cells
+            for number in NUMBER_RE.findall(cell)
+        ]
+        if not numbers:
+            continue
 
-        for cell in values:
-            numbers = NUMBER_RE.findall(cell)
-            if not numbers:
-                continue
+        value = str(normalize_answer_sign(numbers[0]))
+        if value.upper() in MISSING_VALUES:
+            continue
 
-            value = str(normalize_answer_sign(numbers[0]))
-            if value.upper() in MISSING_VALUES:
-                continue
-
-            best = {
-                "answer": value,
-                "label_score": score,
-                "source_text": line,
-            }
-            best_score = score
-            break
+        best = {
+            "answer": value,
+            "label_score": score,
+            "source_label": label,
+            "source_text": line,
+        }
+        best_score = score
 
     return best
 
 
 def _extract_narrative_value(text, metric, year):
-    """Extract a value from a narrative statement containing the metric label."""
-    variable = str(metric.get("variable") or "").strip()
-    if not variable:
-        return None
+    """Extract a metric value from a narrative statement."""
+    candidates = []
 
-    pattern = (
-        rf"{re.escape(variable)}\s*[:\-–]\s*"
-        rf"({NUMBER_RE.pattern})"
+    for alias in _metric_aliases(metric):
+        variable = str(alias).strip()
+        if not variable:
+            continue
+
+        pattern = (
+            rf"(?<!\w){re.escape(variable)}(?!\w)"
+            rf"\s*(?:was|were|is|are|of|amounted to|totalled|totaled)?"
+            rf"\s*[:\-–]?\s*"
+            rf"({NUMBER_RE.pattern})"
+        )
+
+        for match in re.finditer(pattern, text, re.IGNORECASE):
+            context = text[
+                max(0, match.start() - 120):
+                min(len(text), match.end() + 120)
+            ]
+
+            if year is not None and str(year) not in YEAR_RE.findall(
+                context
+            ):
+                continue
+
+            if not _passes_rules(variable, metric):
+                continue
+
+            value = str(normalize_answer_sign(match.group(1)))
+            if value.upper() in MISSING_VALUES:
+                continue
+
+            candidates.append({
+                "answer": value,
+                "label_score": _label_score(variable, metric),
+                "source_label": variable,
+                "source_text": context.strip(),
+            })
+
+    return max(
+        candidates,
+        key=lambda item: item["label_score"],
+        default=None,
     )
-
-    for match in re.finditer(pattern, text, re.IGNORECASE):
-        context = text[
-            max(0, match.start() - 100):
-            min(len(text), match.end() + 100)
-        ]
-
-        if year is not None and str(year) not in YEAR_RE.findall(context):
-            continue
-
-        value = str(normalize_answer_sign(match.group(1)))
-        if value.upper() in MISSING_VALUES:
-            continue
-
-        return {
-            "answer": value,
-            "label_score": 0.65,
-            "source_text": context.strip(),
-        }
-
-    return None
 
 
 def _find_candidate(metric, year, chunks):
-    """Select the strongest matching value from retrieved evidence."""
+    """Select the best matching value and its supporting evidence."""
     candidates = []
 
     for chunk in chunks:
         if chunk["chunk_type"] == "financial_table":
             result = _extract_table_value(
-                chunk["content"].splitlines(),
-                metric,
-                year,
+                chunk["content"].splitlines(), metric, year
             )
         else:
             result = _extract_narrative_value(
-                chunk["content"],
-                metric,
-                year,
+                chunk["content"], metric, year
             )
 
         if result is None:
             continue
 
-        similarity = max(0.0, min(1.0, chunk["similarity_score"]))
-        confidence = (
-            result["label_score"] * 0.7 + similarity * 0.3
-        )
-
-        candidates.append({
-            "answer": result["answer"],
-            "confidence": round(confidence, 4),
+        evidence = {
+            "content": chunk["content"],
             "page_number": chunk["page_number"],
-            "source_fields": [metric.get("variable")],
-            "formula": metric.get("formula"),
-            "source_heading": metric.get("variable"),
-            "source_text": result["source_text"],
-            "source_link": "N/A",
-            "rag_extracted": "Yes",
-            "retrieved_chunks": chunks,
+            "chunk_type": chunk["chunk_type"],
+        }
+        candidates.append({
+            **result,
+            "page_number": chunk["page_number"],
+            "retrieved_chunks": [evidence],
         })
 
-    return max(candidates, key=lambda item: item["confidence"], default=None)
+    return max(
+        candidates,
+        key=lambda item: item["label_score"],
+        default=None,
+    )
 
 
 def _empty_answer(metric):
-    """Create a consistent empty result for an unmatched template metric."""
+    """Create an empty result for an unmatched template metric."""
     return {
         "worksheet": metric.get("worksheet"),
         "variable": metric.get("variable"),
         "answer": "N/A",
-        "confidence": 0.0,
         "page_number": -1,
         "source_fields": [],
         "formula": metric.get("formula"),
-        "source_heading": None,
         "source_text": "",
         "source_link": "N/A",
-        "rag_extracted": "No",
         "retrieved_chunks": [],
     }
 
 
 def _source_link(settings, filename, page_number):
-    """Build an Excel hyperlink to the supporting PDF page."""
+    """Build a hyperlink to the supporting PDF page."""
     base = str(getattr(settings, "sharepoint_link", "") or "")
     filename = str(filename or "").replace(" ", "%20")
 
@@ -383,9 +489,10 @@ def _source_link(settings, filename, page_number):
 
 
 def extract_financial_metrics(state: FinancialGraphState) -> dict:
-    """Retrieve report evidence and populate template metrics by financial year."""
+    """Retrieve report evidence and populate template metrics by year."""
     settings = get_settings()
     errors = list(state.get("errors", []) or [])
+
     metrics = [
         dict(metric)
         for metric in state.get("excel_data", []) or []
@@ -393,19 +500,25 @@ def extract_financial_metrics(state: FinancialGraphState) -> dict:
         and str(metric.get("variable") or "").strip().casefold()
         not in {"table_name", "table_description"}
     ]
-    pages = list(state.get("selected_pages") or state.get("pdf_pages") or [])
+
+    pages = list(
+        state.get("selected_pages")
+        if "selected_pages" in state
+        else state.get("pdf_pages") or []
+    )
 
     if not metrics or not pages:
-        errors.append(
-            "RAG skipped: "
-            + ("no template metrics supplied." if not metrics
-               else "no parsed PDF pages supplied.")
+        reason = (
+            "no template metrics supplied."
+            if not metrics
+            else "no selected PDF pages supplied."
         )
+        errors.append(f"RAG skipped: {reason}")
         return {
             "answers_by_year": {},
             "years": [],
             "errors": errors,
-            "use_rag": False,
+            "rag_collection_name": None,
         }
 
     years = detect_years(pages) or [None]
@@ -435,7 +548,7 @@ def extract_financial_metrics(state: FinancialGraphState) -> dict:
             "answers_by_year": answers_by_year,
             "years": [year for year in years if year is not None],
             "errors": errors,
-            "use_rag": False,
+            "rag_collection_name": None,
         }
 
     filename = state.get("pdf_file_name", "")
@@ -458,12 +571,14 @@ def extract_financial_metrics(state: FinancialGraphState) -> dict:
                 candidate.update({
                     "worksheet": metric.get("worksheet"),
                     "variable": metric.get("variable"),
+                    "source_fields": [candidate["source_label"]],
+                    "formula": metric.get("formula"),
                     "source_link": _source_link(
-                        settings,
-                        filename,
-                        candidate["page_number"],
+                        settings, filename, candidate["page_number"]
                     ),
                 })
+                candidate.pop("label_score", None)
+                candidate.pop("source_label", None)
 
                 for answer in answers_by_year[year]:
                     if (
@@ -485,10 +600,8 @@ def extract_financial_metrics(state: FinancialGraphState) -> dict:
             )
 
     return {
-
-    "answers_by_year": answers_by_year,
-    "years": [year for year in years if year is not None],
-    "errors": errors,
-    "rag_collection_name": collection_name,
-
+        "answers_by_year": answers_by_year,
+        "years": [year for year in years if year is not None],
+        "errors": errors,
+        "rag_collection_name": collection_name,
     }
