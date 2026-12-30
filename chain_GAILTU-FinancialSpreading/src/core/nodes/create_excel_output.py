@@ -145,137 +145,106 @@ def _get_years(state, answers_by_year):
 
     return sorted(valid_years, reverse=True)
 
-
-
 def create_excel_output(state: FinancialGraphState):
-    """Write extracted financial metrics to the output workbook."""
+    """Prepare metric answers for the original CreditLens workbook."""
     excel_data = state.get("excel_data") or []
     answers_by_year = state.get("answers_by_year") or {}
     output_path = state.get("output_path", "")
+    template_path = state.get("excel_path", "")
     pdf_file_name = state.get("pdf_file_name", "")
     errors = list(state.get("errors") or [])
 
+    if not isinstance(excel_data, (list, tuple)) or not excel_data:
+        return {
+            "output_excel": "",
+            "errors": errors + ["No template metrics available."],
+        }
+
     if not isinstance(answers_by_year, dict):
-        errors.append(
-            "Invalid answers_by_year state: expected a dictionary."
-        )
-        answers_by_year = {}
-
-    if not isinstance(excel_data, (list, tuple)):
-        errors.append(
-            "Invalid excel_data state: expected a list of metrics."
-        )
-        excel_data = []
-
-    if not excel_data:
         return {
             "output_excel": "",
             "errors": errors + [
-                "No template metrics available for Excel output."
+                "Invalid answers_by_year state."
+            ],
+        }
+
+    if not template_path:
+        return {
+            "output_excel": "",
+            "errors": errors + [
+                "Original CreditLens template path is missing."
             ],
         }
 
     try:
-        output_excel = _resolve_output_path(
+        resolved_output = _resolve_output_path(
             output_path,
             pdf_file_name,
         )
-    except (TypeError, ValueError) as exc:
-        return {
-            "output_excel": "",
-            "errors": errors + [str(exc)],
-        }
+        years = _get_years(state, answers_by_year)
 
-    years = _get_years(state, answers_by_year)
+        metric_rows = []
 
-    worksheet_dict: dict[str, list[dict[str, object]]] = {}
+        for metric in excel_data:
+            if not isinstance(metric, dict):
+                continue
 
-    for metric in excel_data:
-        if not isinstance(metric, dict):
-            continue
+            worksheet = str(metric.get("worksheet") or "").strip()
+            variable = str(metric.get("variable") or "").strip()
 
-        worksheet = metric.get("worksheet")
-        variable = metric.get("variable")
+            if not worksheet or not variable:
+                continue
 
-        if _is_missing(worksheet) or _is_missing(variable):
-            continue
+            row = {
+                "worksheet": worksheet,
+                "row_id": metric.get("row_id"),
+                "variable": variable,
+                "answers": {},
+            }
 
-        worksheet = str(worksheet).strip()
-        variable = str(variable).strip()
+            for year in years:
+                match = _get_metric_answer(
+                    answers_by_year.get(year, []),
+                    worksheet,
+                    variable,
+                )
 
-        if not worksheet or not variable:
-            continue
+                row["answers"][year] = {
+                    "answer": _safe_text(
+                        match.get("answer") or "N/A"
+                    ),
+                    "page_number": match.get("page_number", -1),
+                    "source_fields": _safe_source_fields(
+                        match.get("source_fields")
+                    ),
+                    "source_link": _safe_text(
+                        match.get("source_link") or "N/A"
+                    ),
+                    "source_text": _safe_text(
+                        match.get("source_text")
+                    ),
+                }
 
-        row: dict[str, object] = {"variable": variable}
+            metric_rows.append(row)
 
-        for year in years:
-            year_answers = answers_by_year.get(year, [])
+        if not metric_rows:
+            raise ValueError("No valid metric rows were prepared.")
 
-            match = _get_metric_answer(
-                year_answers,
-                worksheet,
-                variable,
-            )
-
-            prefix = f"{year}_" if year is not None else ""
-            chunks = match.get("retrieved_chunks", [])
-
-            row[f"{prefix}answer"] = _safe_text(
-                match.get("answer") or "N/A"
-            )
-            row[f"{prefix}page_number"] = match.get(
-                "page_number",
-                -1,
-            )
-            row[f"{prefix}source_fields"] = _safe_source_fields(
-                match.get("source_fields")
-            )
-            row[f"{prefix}formula"] = _safe_text(
-                match.get("formula")
-            )
-            row[f"{prefix}source_link"] = _safe_text(
-                match.get("source_link") or "N/A"
-            )
-            row[f"{prefix}rag_chunk"] = _format_rag_chunks(
-                chunks
-            )
-            row[f"{prefix}source_text"] = _safe_text(
-                match.get("source_text")
-            )
-
-        worksheet_dict.setdefault(
-            worksheet,
-            [],
-        ).append(row)
-
-    if not worksheet_dict:
-        return {
-            "output_excel": "",
-            "errors": errors + [
-                "No valid worksheet metrics were available."
-            ],
-        }
-
-    try:
-        dataframes = {
-            worksheet: pd.DataFrame(rows)
-            for worksheet, rows in worksheet_dict.items()
-        }
-
-        print(f"Creating Excel output: {output_excel}")
-        print(f"Template metrics: {len(excel_data)}")
+        print(f"Creating Excel output: {resolved_output}")
+        print(f"Template metrics: {len(metric_rows)}")
         print(f"Years: {years}")
-        print(f"Worksheets: {list(dataframes.keys())}")
 
         status = excel_write(
-            dataframes=dataframes,
-            output_path=output_excel,
+            metrics=metric_rows,
+            template_path=template_path,
+            output_path=resolved_output,
+            years=years,
         )
 
         if not status:
-            raise ValueError(
-                "Excel writer did not return a successful output status."
-            )
+            raise ValueError("Excel writer returned an empty status.")
+
+        print(status)
 
         return {
             "output_excel": status,

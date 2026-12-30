@@ -44,6 +44,17 @@ CATEGORIES = [
     "financial_continuation",
 ]
 
+CALCULATED_METRICS = {
+    "gross income",
+    "sustainable ebitda",
+    "ebitda",
+    "ebit",
+    "ebt",
+    "net income before extraordinaries",
+    "net income",
+    "dividends and adjustments",
+}
+
 METRIC_SYNONYM_GROUPS = [
     ("revenue", "turnover", "sales"),
     ("total revenue", "total sales", "total turnover"),
@@ -229,6 +240,66 @@ def normalize_financial_number(value, decimal_separator=None):
 def normalize_answer_sign(value):
     """Normalize dash-only and negative financial values."""
     return normalize_financial_number(value)
+
+def is_reporting_year(value):
+    """Check whether a value is a standalone reporting year."""
+    return bool(
+        re.fullmatch(r"(?:19|20)\d{2}", str(value or "").strip())
+    )
+
+
+def parse_financial_value(value):
+    """Return a normalized financial value or None."""
+    if value is None:
+        return None
+
+    text = str(value).strip()
+
+    if not text or text.upper() in MISSING_VALUES:
+        return None
+
+    if is_reporting_year(text):
+        return None
+
+    normalized = normalize_financial_number(text)
+
+    if normalized is None or normalized == value:
+        return None
+
+    if not re.fullmatch(r"-?\d+(?:\.\d+)?%?", str(normalized)):
+        return None
+
+    return str(normalized)
+
+
+def metric_key(value):
+    """Normalize metric names for dictionary lookups."""
+    return " ".join(
+        re.sub(
+            r"[^a-z0-9]+",
+            " ",
+            str(value or "").casefold(),
+        ).split()
+    )
+
+
+def calculate_metric(components, values):
+    """Calculate a subtotal from validated component values."""
+    if not components:
+        return None
+
+    total = 0.0
+
+    for metric_name, multiplier in components:
+        value = values.get(metric_key(metric_name))
+        parsed = parse_financial_value(value)
+
+        if parsed is None or parsed.endswith("%"):
+            return None
+
+        total += float(parsed) * multiplier
+
+    return str(int(total)) if total.is_integer() else str(total)
 
 
 def detect_years(pages):

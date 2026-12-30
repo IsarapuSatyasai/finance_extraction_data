@@ -15,8 +15,9 @@ from nodes.utils.financial_helpers import (
     NUMBER_RE,
     TABLE_DELIMITER_RE,
     YEAR_RE,
+    CALCULATED_METRICS,
     detect_years,
-    normalize_answer_sign,
+    parse_financial_value,
 )
 
 logger = logging.getLogger(__name__)
@@ -58,6 +59,7 @@ def _metric_aliases(metric):
 def _label_score(label, metric):
     """Score a source label against the metric name and synonyms."""
     source = _normalise(label)
+
     if not source:
         return 0.0
 
@@ -65,19 +67,21 @@ def _label_score(label, metric):
 
     for alias in _metric_aliases(metric):
         target = _normalise(alias)
+
         if not target:
             continue
 
         if source == target:
             score = 1.0
-        elif source in target or target in source:
-            score = 0.9
         else:
             source_terms = set(source.split())
             target_terms = set(target.split())
-            score = len(source_terms & target_terms) / len(
-                source_terms | target_terms
-            )
+
+            overlap = len(source_terms & target_terms)
+            score = overlap / len(source_terms | target_terms)
+
+            if source.startswith(target + " "):
+                score = max(score, 0.85)
 
         best_score = max(best_score, score)
 
@@ -235,20 +239,22 @@ def _prepare_documents(pages):
 
 
 def _metric_query(metric):
-    """Build a retrieval query from the template metric definition."""
+    """Build a focused retrieval query from the metric definition."""
     fields = (
         "variable",
         "description",
         "remarks",
-        "additional_rules",
         "worksheet",
     )
+
     parts = [
-        str(metric.get(field) or "").replace("_", " ")
+        str(metric.get(field) or "").replace("_", " ").strip()
         for field in fields
         if str(metric.get(field) or "").strip()
     ]
+
     parts.extend(_metric_aliases(metric))
+
     return " ".join(dict.fromkeys(parts))
 
 
@@ -318,20 +324,21 @@ def _split_cells(line):
 
 
 def _table_year_columns(lines):
-    """Find year positions in the table header."""
+    """Find reporting years in header order."""
     for line in lines[:3]:
-        columns = {}
+        years = []
 
-        for index, cell in enumerate(_split_cells(line)):
+        for cell in _split_cells(line):
             for match in YEAR_RE.findall(cell):
                 year = int(match)
-                if 1900 <= year <= 2035:
-                    columns[year] = index
 
-        if columns:
-            return columns
+                if 1900 <= year <= 2035 and year not in years:
+                    years.append(year)
 
-    return {}
+        if years:
+            return years
+
+    return []
 
 
 def _rule_exclusions(metric):
@@ -360,9 +367,9 @@ def _passes_rules(source_label, metric):
 
 def _extract_table_value(lines, metric, year):
     """Extract a metric value from a matching table row."""
-    year_columns = _table_year_columns(lines)
+    header_years = _table_year_columns(lines)
 
-    if year is not None and year not in year_columns:
+    if year is not None and year not in header_years:
         return None
 
     best = None
@@ -370,44 +377,60 @@ def _extract_table_value(lines, metric, year):
 
     for line in lines:
         cells = _split_cells(line)
+
         if len(cells) < 2:
             continue
 
-        if year is None:
-            label, value_cells = cells[0], cells[1:]
-        else:
-            column = year_columns[year]
-            if column >= len(cells):
-                continue
+        first_value_index = next(
+            (
+                index
+                for index, cell in enumerate(cells)
+                if NUMBER_RE.search(cell)
+            ),
+            None,
+        )
 
-            label_cells = [
-                cell for cell in cells[:column]
-                if cell and not NUMBER_RE.search(cell)
-            ]
-            if not label_cells:
-                continue
+        if first_value_index is None:
+            continue
 
-            label = label_cells[-1]
-            value_cells = [cells[column]]
+        label = " ".join(
+            cell.strip()
+            for cell in cells[:first_value_index]
+            if cell.strip()
+        )
+
+        if not label:
+            continue
 
         score = _label_score(label, metric)
+
         if score <= best_score or not _passes_rules(label, metric):
             continue
 
-        numbers = [
-            number
-            for cell in value_cells
-            for number in NUMBER_RE.findall(cell)
-        ]
-        if not numbers:
+        row_values = []
+
+        for cell in cells[first_value_index:]:
+            for raw_value in NUMBER_RE.findall(cell):
+                value = parse_financial_value(raw_value)
+
+                if value is not None:
+                    row_values.append(value)
+
+        if not row_values:
             continue
 
-        value = str(normalize_answer_sign(numbers[0]))
-        if value.upper() in MISSING_VALUES:
-            continue
+        if year is None:
+            selected_value = row_values[0]
+        else:
+            year_index = header_years.index(year)
+
+            if year_index >= len(row_values):
+                continue
+
+            selected_value = row_values[year_index]
 
         best = {
-            "answer": value,
+            "answer": selected_value,
             "label_score": score,
             "source_label": label,
             "source_text": line,
@@ -415,7 +438,6 @@ def _extract_table_value(lines, metric, year):
         best_score = score
 
     return best
-
 
 def _extract_narrative_value(text, metric, year):
     """Extract a metric value from a narrative statement."""
@@ -449,8 +471,8 @@ def _extract_narrative_value(text, metric, year):
             if not _passes_rules(variable, metric):
                 continue
 
-            value = str(normalize_answer_sign(match.group(1)))
-            if value.upper() in MISSING_VALUES:
+            value = parse_financial_value(match.group(1))
+            if value is None:
                 continue
 
             candidates.append({
@@ -536,7 +558,7 @@ def _source_link(settings, filename, page_number):
 def extract_financial_metrics(state: FinancialGraphState) -> dict:
     """Retrieve report evidence for the configured test worksheet."""
     errors = list(state.get("errors") or [])
-    worksheet_name = TEST_WORKSHEET.strip().casefold()
+    worksheet_name = TEST_WORKSHEET.casefold()
 
     metrics = [
         dict(metric)
@@ -549,30 +571,25 @@ def extract_financial_metrics(state: FinancialGraphState) -> dict:
         == worksheet_name
     ]
 
-    print(f"\nRAG test worksheet: {TEST_WORKSHEET}")
-    print(f"Metrics selected: {len(metrics)}")
+    direct_metrics = [
+        metric for metric in metrics
+        if _normalise(metric.get("variable")) not in CALCULATED_METRICS
+    ]
 
-    for metric in metrics:
-        print(
-            f"Worksheet: {metric['worksheet']} | "
-            f"Variable: {metric['variable']}"
-        )
+    calculated_metrics = [
+        metric for metric in metrics
+        if _normalise(metric.get("variable")) in CALCULATED_METRICS
+    ]
 
-    if "selected_pages" in state:
-        pages = state.get("selected_pages") or []
-    else:
-        pages = state.get("pdf_pages") or []
-
-    pages = list(pages)
+    pages = list(state.get("selected_pages") or state.get("pdf_pages") or [])
 
     if not metrics or not pages:
         reason = (
-            "no matching template metrics supplied."
+            "No matching template metrics supplied."
             if not metrics
-            else "no selected PDF pages supplied."
+            else "No selected PDF pages supplied."
         )
         errors.append(f"RAG skipped: {reason}")
-        print(f"RAG skipped: {reason}")
 
         return {
             "answers_by_year": {},
@@ -583,6 +600,7 @@ def extract_financial_metrics(state: FinancialGraphState) -> dict:
 
     settings = get_settings()
     years = detect_years(pages) or [None]
+
     answers_by_year = {
         year: [_empty_answer(metric) for metric in metrics]
         for year in years
@@ -590,10 +608,12 @@ def extract_financial_metrics(state: FinancialGraphState) -> dict:
 
     try:
         documents = _prepare_documents(pages)
+
         if not documents:
             raise ValueError("No usable PDF chunks were created.")
 
         collection_name = f"rag_fin_{uuid4().hex[:20]}"
+
         index_chunks_llama(
             {
                 "collection_name": collection_name,
@@ -602,11 +622,13 @@ def extract_financial_metrics(state: FinancialGraphState) -> dict:
             embedding_model_name=settings.rag_embedding_model,
             sentence_window_retrieval=False,
         )
+
         print(f"RAG indexed chunks: {len(documents)}")
 
     except Exception as exc:
         logger.exception("RAG indexing failed.")
         errors.append(f"RAG indexing failed: {exc}")
+
         return {
             "answers_by_year": answers_by_year,
             "years": [year for year in years if year is not None],
@@ -616,8 +638,9 @@ def extract_financial_metrics(state: FinancialGraphState) -> dict:
 
     filename = state.get("pdf_file_name", "")
 
-    for metric in metrics:
+    for metric in direct_metrics:
         query = _metric_query(metric)
+
         if not query:
             continue
 
@@ -625,20 +648,14 @@ def extract_financial_metrics(state: FinancialGraphState) -> dict:
             chunks = _retrieve_chunks(query, collection_name, settings)
 
             print(
-                f"\nMetric: {metric['variable']} | "
+                f"Metric: {metric['variable']} | "
                 f"Retrieved chunks: {len(chunks)}"
             )
 
-            if not chunks:
-                continue
-
             for year in years:
                 candidate = _find_candidate(metric, year, chunks)
+
                 if candidate is None:
-                    print(
-                        f"No matching candidate found for "
-                        f"{metric['variable']} ({year})"
-                    )
                     continue
 
                 candidate.update({
@@ -647,9 +664,12 @@ def extract_financial_metrics(state: FinancialGraphState) -> dict:
                     "source_fields": [candidate["source_label"]],
                     "formula": metric.get("formula"),
                     "source_link": _source_link(
-                        settings, filename, candidate["page_number"]
+                        settings,
+                        filename,
+                        candidate["page_number"],
                     ),
                 })
+
                 candidate.pop("label_score", None)
                 candidate.pop("source_label", None)
                 candidate.pop("similarity_score", None)
@@ -679,6 +699,12 @@ def extract_financial_metrics(state: FinancialGraphState) -> dict:
                 f"RAG extraction failed for {metric.get('worksheet')}."
                 f"{metric.get('variable')}: {exc}"
             )
+
+    for metric in calculated_metrics:
+        logger.info(
+            "Calculation pending verified component mapping: %s",
+            metric.get("variable"),
+        )
 
     return {
         "answers_by_year": answers_by_year,
