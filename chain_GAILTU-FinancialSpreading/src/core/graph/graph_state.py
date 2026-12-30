@@ -15,6 +15,22 @@ class Metric(TypedDict, total=False):
     remarks: Optional[str]
     additional_rules: Optional[str]
 
+class RetrievedChunk(TypedDict, total=False):
+    content: str
+    page_number: int
+    chunk_type: str
+
+
+class FinancialAnswer(TypedDict, total=False):
+    worksheet: str
+    variable: str
+    answer: str
+    page_number: int
+    source_fields: list[str]
+    formula: Optional[str]
+    source_text: str
+    source_link: str
+    retrieved_chunks: list[RetrievedChunk]
 
 class FinancialGraphState(TypedDict, total=False):
     """State shared across the financial spreading workflow."""
@@ -29,6 +45,7 @@ class FinancialGraphState(TypedDict, total=False):
     excel_data: List[Metric]
     pdf_pages: List[Dict[str, Any]]
     source_language: str
+    generated_report_language: str
 
     # Page selection
     selected_pages: List[Dict[str, Any]]
@@ -39,7 +56,7 @@ class FinancialGraphState(TypedDict, total=False):
 
     # RAG extraction results
     years: List[Optional[int]]
-    answers_by_year: Dict[Optional[int], List[Dict[str, Any]]]
+    answers_by_year: Dict[Optional[int], list[FinancialAnswer]]
     rag_collection_name: Optional[str]
 
     # Workflow status

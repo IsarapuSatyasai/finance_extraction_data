@@ -6,9 +6,28 @@ from collections import Counter
 
 
 YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
-NUMBER_RE = re.compile(r"\(?-?\d[\d,]*(?:\.\d+)?%?\)?")
+
+NUMBER_RE = re.compile(
+    r"""
+    (?<![\w])
+    \(?
+    [+\-−]?
+    (?:
+        \d{1,3}(?:[.,\s\u00a0\u202f]\d{3})+(?:[.,]\d+)?
+        |
+        \d+(?:[.,]\d+)?
+    )
+    %?
+    \)?
+    -?
+    (?!\w)
+    """,
+    re.VERBOSE,
+)
+
 TABLE_DELIMITER_RE = re.compile(r"\t|\|| {2,}")
 MISSING_VALUES = {"", "N/A", "NA", "NONE", "NULL"}
+
 CATEGORIES = [
     "company_metadata",
     "auditor_report",
@@ -24,6 +43,7 @@ CATEGORIES = [
     "other_financial_notes",
     "financial_continuation",
 ]
+
 METRIC_SYNONYM_GROUPS = [
     ("revenue", "turnover", "sales"),
     ("total revenue", "total sales", "total turnover"),
@@ -102,14 +122,8 @@ METRIC_SYNONYM_GROUPS = [
         "tax expense",
         "taxation expense",
     ),
-    (
-        "earnings per share",
-        "eps",
-    ),
-    (
-        "capital expenditure",
-        "capex",
-    ),
+    ("earnings per share", "eps"),
+    ("capital expenditure", "capex"),
     (
         "salaries",
         "other labour costs",
@@ -135,25 +149,86 @@ METRIC_SYNONYM_GROUPS = [
     ),
 ]
 
-def normalize_answer_sign(value):
-    """Normalize dash-only and negative financial values."""
-    if not isinstance(value, str):
-        return value
 
-    text = value.strip()
+def normalize_financial_number(value, decimal_separator=None):
+    """Normalize a financial number without converting it to float."""
+    if value is None:
+        return None
+
+    text = str(value).strip()
+
+    if not text or text.upper() in MISSING_VALUES:
+        return text
 
     if re.fullmatch(r"[\-\u2010-\u2015\u2212]+", text):
         return "0"
 
-    match = re.fullmatch(
-        r"[\-\u2010-\u2015\u2212]\s*(\d[\d,.]*(?:\.\d+)?)",
-        text,
-    )
+    negative = (
+        text.startswith("(") and text.endswith(")")
+    ) or text.endswith("-")
 
-    if match:
-        return f"({match.group(1)})"
+    text = text.strip("()").rstrip("-").strip()
+    text = text.replace("\u2212", "-").replace("−", "-")
+    text = text.replace("\u00a0", "").replace("\u202f", "")
+    text = text.replace(" ", "")
 
-    return text
+    percent = text.endswith("%")
+    if percent:
+        text = text[:-1]
+
+    if text.startswith("-"):
+        negative = True
+        text = text[1:]
+    elif text.startswith("+"):
+        text = text[1:]
+
+    if decimal_separator not in (None, ".", ","):
+        raise ValueError(
+            "decimal_separator must be '.', ',' or None"
+        )
+
+    if decimal_separator:
+        thousands_separator = (
+            "," if decimal_separator == "." else "."
+        )
+        text = text.replace(thousands_separator, "")
+        text = text.replace(decimal_separator, ".")
+    elif "," in text and "." in text:
+        decimal_separator = (
+            "," if text.rfind(",") > text.rfind(".") else "."
+        )
+        thousands_separator = (
+            "." if decimal_separator == "," else ","
+        )
+        text = text.replace(thousands_separator, "")
+        text = text.replace(decimal_separator, ".")
+    elif "," in text:
+        parts = text.split(",")
+
+        if len(parts) > 2 or (
+            len(parts[-1]) == 3 and len(parts[0]) <= 3
+        ):
+            text = "".join(parts)
+        else:
+            text = ".".join(parts)
+    elif text.count(".") > 1:
+        parts = text.split(".")
+
+        if len(parts[-1]) == 3:
+            text = "".join(parts)
+        else:
+            text = "".join(parts[:-1]) + "." + parts[-1]
+
+    if not re.fullmatch(r"\d+(?:\.\d+)?", text):
+        return value
+
+    normalized = f"-{text}" if negative else text
+    return f"{normalized}%" if percent else normalized
+
+
+def normalize_answer_sign(value):
+    """Normalize dash-only and negative financial values."""
+    return normalize_financial_number(value)
 
 
 def detect_years(pages):
@@ -232,7 +307,9 @@ def detect_years(pages):
                     min(len(lower), match.end() + 10)
                 ]
 
-                if any(term in nearby for term in ignore_context):
+                if any(
+                    term in nearby for term in ignore_context
+                ):
                     continue
 
                 candidates[year] += 1
