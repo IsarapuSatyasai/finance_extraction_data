@@ -1,3 +1,4 @@
+
 """Select relevant annual-report pages for financial spreading."""
 
 import logging
@@ -11,12 +12,11 @@ from nodes.utils.financial_helpers import CATEGORIES
 
 logger = logging.getLogger(__name__)
 
-
-
 BATCH_SIZE = 4
 MAX_PAGE_CHARACTERS = 10000
 MAX_LAYOUT_CHARACTERS = 12000
 MAX_CONTEXT_CHARACTERS = 1500
+FALLBACK_CATEGORY = "other_financial_notes"
 
 
 class PageDecision(BaseModel):
@@ -68,7 +68,6 @@ def _normalize_page(page, index):
             page_number = index + 1
 
     text = str(text or "")
-
     record.update({
         "page_number": page_number,
         "text": text,
@@ -79,7 +78,6 @@ def _normalize_page(page, index):
         },
         "layout": record.get("layout") or {},
     })
-
     return record
 
 
@@ -94,7 +92,7 @@ def _format_layout(page):
         if heading:
             sections.append(f"HEADING: {heading}")
 
-    for index, table in enumerate(layout.get("tables", []), 1):
+    for index, table in enumerate(layout.get("tables", []), start=1):
         if not isinstance(table, Mapping):
             continue
 
@@ -118,12 +116,13 @@ def _format_layout(page):
             continue
 
         text = str(block.get("text") or "").strip()
+        if not text:
+            continue
+
         block_type = str(block.get("type") or "text").upper()
         bbox = block.get("bbox")
-
-        if text:
-            position = f" [POSITION: {bbox}]" if bbox else ""
-            sections.append(f"{block_type}: {text}{position}")
+        position = f" [POSITION: {bbox}]" if bbox else ""
+        sections.append(f"{block_type}: {text}{position}")
 
     return "\n".join(sections)[:MAX_LAYOUT_CHARACTERS]
 
@@ -138,86 +137,78 @@ def _build_template_context(excel_data):
         "remarks",
         "additional_rules",
     )
-
     return [
-        {
-            field: metric.get(field, "")
-            for field in fields
-        }
+        {field: metric.get(field, "") for field in fields}
         for metric in excel_data
-        if str(metric.get("variable") or "").strip()
+        if isinstance(metric, Mapping)
+        and str(metric.get("variable") or "").strip()
     ]
 
 
 def _build_messages(batch, template_context):
     """Build classification instructions and page context."""
     system_prompt = f"""
-        You are a financial-report analyst selecting pages for CreditLens
-        financial spreading.
+You are a financial-report analyst selecting pages for CreditLens
+financial spreading.
 
-        Classify each PDF page using extracted text, headings, table structure,
-        financial years, block positions, adjacent page context, and template metrics.
+Classify each PDF page using extracted text, headings, table structure,
+financial years, block positions, adjacent page context, and template metrics.
+Do not rely only on exact keyword matches.
 
-        Do not rely only on exact keyword matches.
+For every page:
+- Determine whether it is relevant to financial spreading.
+- Assign applicable categories from: {", ".join(CATEGORIES)}.
+- Identify clearly supported template metrics.
+- Explain the decision using page evidence.
+- Preserve the original physical page number.
+- Return exactly one decision per page.
 
-        For every page:
-        - Determine whether it is relevant to financial spreading.
-        - Assign applicable categories from: {", ".join(CATEGORIES)}.
-        - Identify clearly supported template metrics.
-        - Explain the decision using page evidence.
-        - Preserve the original physical page number.
-        - Return exactly one decision per page.
+Layout interpretation:
+- Use headings to identify statement and note sections.
+- Interpret table headers, financial years, row labels, and numeric values.
+- Identify comparative financial information.
+- Use block positions to understand reading order.
+- Identify tables continuing from adjacent pages.
+- Do not classify isolated numbers without context.
 
-        Layout interpretation:
-        - Use headings to identify statement and note sections.
-        - Interpret table headers, financial years, row labels, and numeric values.
-        - Identify comparative financial information.
-        - Use block positions to understand reading order.
-        - Identify tables continuing from adjacent pages.
-        - Do not classify isolated numbers without context.
+Retain relevant financial statements, supporting notes, numeric tables,
+accounting policies, and continuation pages.
 
-        Retain relevant financial statements, supporting notes, numeric tables,
-        accounting policies, and continuation pages.
+Do not classify unrelated management commentary, marketing, or governance
+content merely because it contains financial terminology.
 
-        Do not classify unrelated management commentary, marketing, or governance
-        content merely because it contains financial terminology.
+Use template additional_rules and formulas to identify relevant supporting
+pages. Do not interpret a rule as evidence that a metric appears on a page.
 
-        Use template additional_rules and formulas to identify relevant supporting
-        pages. Do not interpret a rule as evidence that a metric appears on a page.
+Do not invent categories, metrics, or evidence. If a page is irrelevant,
+return is_relevant=false and an empty categories list.
 
-        Do not invent categories, metrics, or evidence. If a page is irrelevant,
-        return is_relevant=false and an empty categories list.
-
-        Category guidance:
-        - income_statement: profit/loss and comprehensive-income statements.
-        - balance_sheet: statement of financial position.
-        - cash_flow: cash-flow statements.
-        - changes_in_equity: statements of changes in equity.
-        - notes_income_statement, notes_balance_sheet, notes_cash_flow:
-        supporting financial statement notes.
-        - accounting_policies: accounting policies relevant to financial figures.
-        - financial_summary: selected financial information and multi-year summaries.
-        - company_metadata: reporting entity information.
-        - auditor_report: independent auditor's report.
-        - other_financial_notes: other material financial disclosures.
-        - financial_continuation: continuation of relevant statements or tables.
-    """
+Category guidance:
+- income_statement: profit/loss and comprehensive-income statements.
+- balance_sheet: statement of financial position.
+- cash_flow: cash-flow statements.
+- changes_in_equity: statements of changes in equity.
+- notes_income_statement, notes_balance_sheet, notes_cash_flow:
+  supporting financial statement notes.
+- accounting_policies: accounting policies relevant to financial figures.
+- financial_summary: selected financial information and multi-year summaries.
+- company_metadata: reporting entity information.
+- auditor_report: independent auditor's report.
+- other_financial_notes: other material financial disclosures.
+- financial_continuation: continuation of relevant statements or tables.
+"""
 
     page_blocks = []
 
     for item in batch:
         page = item["page"]
-        layout = (
-            _format_layout(page)
-            or "No structured layout available."
-        )
+        layout = _format_layout(page) or "No structured layout available."
 
         page_blocks.append(
             f"PAGE {page['page_number']}\n"
             f"PREVIOUS PAGE:\n{item['previous']}\n"
             f"NEXT PAGE:\n{item['next']}\n"
-            f"PAGE TEXT:\n"
-            f"{page['text'][:MAX_PAGE_CHARACTERS]}\n"
+            f"PAGE TEXT:\n{page['text'][:MAX_PAGE_CHARACTERS]}\n"
             f"PAGE LAYOUT:\n{layout}"
         )
 
@@ -226,7 +217,6 @@ def _build_messages(batch, template_context):
         "PAGES TO CLASSIFY:\n\n"
         + "\n\n".join(page_blocks)
     )
-
     return [
         SystemMessage(content=system_prompt),
         HumanMessage(content=human_prompt),
@@ -237,24 +227,22 @@ def select_pages_llm(state: FinancialGraphState) -> dict:
     """Classify report pages and return relevant page collections."""
     pages = [
         _normalize_page(page, index)
-        for index, page in enumerate(state.get("pdf_pages", []) or [])
+        for index, page in enumerate(state.get("pdf_pages") or [])
     ]
-    excel_data = state.get("excel_data", []) or []
+    excel_data = state.get("excel_data") or []
     llm = state.get("llm")
-    errors = list(state.get("errors", []) or [])
-
-    categorized_pages = {
-        category: [] for category in CATEGORIES
-    }
+    errors = list(state.get("errors") or [])
+    categorized_pages = {category: [] for category in CATEGORIES}
 
     if not pages or not excel_data or llm is None:
         if not pages:
-            errors.append("Page selection skipped: no PDF pages supplied.")
+            reason = "no PDF pages supplied."
         elif not excel_data:
-            errors.append("Page selection skipped: no template metrics supplied.")
+            reason = "no template metrics supplied."
         else:
-            errors.append("Page selection skipped: LLM is unavailable.")
+            reason = "LLM is unavailable."
 
+        errors.append(f"Page selection skipped: {reason}")
         return {
             "pdf_pages": pages,
             "selected_pages": [],
@@ -263,7 +251,6 @@ def select_pages_llm(state: FinancialGraphState) -> dict:
         }
 
     template_context = _build_template_context(excel_data)
-
     if not template_context:
         errors.append(
             "Page selection skipped: no usable template metrics supplied."
@@ -291,7 +278,6 @@ def select_pages_llm(state: FinancialGraphState) -> dict:
 
         for index in range(start, min(start + BATCH_SIZE, len(pages))):
             page = pages[index]
-
             if not page["text"].strip():
                 continue
 
@@ -314,13 +300,12 @@ def select_pages_llm(state: FinancialGraphState) -> dict:
             response = structured_llm.invoke(
                 _build_messages(batch, template_context)
             )
-
             decisions = {}
 
             for decision in response.decisions:
-                decisions.setdefault(
-                    decision.page_number, []
-                ).append(decision)
+                decisions.setdefault(decision.page_number, []).append(
+                    decision
+                )
 
             for item in batch:
                 page = item["page"]
@@ -338,19 +323,23 @@ def select_pages_llm(state: FinancialGraphState) -> dict:
                 categories = list(dict.fromkeys(
                     category.strip().lower()
                     for category in decision.categories
-                    if category.strip().lower() in CATEGORIES
+                    if isinstance(category, str)
+                    and category.strip().lower() in CATEGORIES
                 ))
 
+                if not decision.is_relevant:
+                    categories = []
+                elif not categories:
+                    categories = [FALLBACK_CATEGORY]
+
                 page.update({
-                    "selected": bool(
-                        decision.is_relevant and categories
-                    ),
+                    "selected": bool(decision.is_relevant),
                     "categories": categories,
                     "matched_metrics": decision.matched_metrics,
                     "selection_reason": decision.reason,
                 })
 
-                if page["selected"]:
+                if decision.is_relevant:
                     selected_pages.append(page)
 
         except Exception as exc:
