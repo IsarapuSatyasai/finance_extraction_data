@@ -152,53 +152,44 @@ def _prepare_documents(pages):
         table_lines = []
         narrative_lines = []
 
+
         def flush_table():
             if not table_lines:
                 return
 
-            header = None
-            data_lines = table_lines
+            header_end = None
 
-            for line in table_lines[:3]:
+            for index, line in enumerate(table_lines[:3]):
                 if YEAR_RE.search(line):
-                    header = line
-                    data_lines = table_lines[
-                        table_lines.index(line) + 1:
-                    ]
+                    header_end = index
                     break
 
-            if header:
-                for start in range(
-                    0,
-                    len(data_lines),
-                    MAX_TABLE_ROWS,
-                ):
-                    rows = data_lines[
-                        start:start + MAX_TABLE_ROWS
-                    ]
-                    add_chunk(
-                        "\n".join([header, *rows]),
-                        page_number,
-                        source,
-                        "financial_table",
-                    )
-            else:
-                for start in range(
-                    0,
-                    len(data_lines),
-                    MAX_TABLE_ROWS,
-                ):
-                    rows = data_lines[
-                        start:start + MAX_TABLE_ROWS
-                    ]
+            if header_end is None:
+                for start in range(0, len(table_lines), MAX_TABLE_ROWS):
+                    rows = table_lines[start:start + MAX_TABLE_ROWS]
                     add_chunk(
                         "\n".join(rows),
                         page_number,
                         source,
                         "financial_table",
                     )
+                table_lines.clear()
+                return
+
+            header = table_lines[:header_end + 1]
+            data_lines = table_lines[header_end + 1:]
+
+            for start in range(0, len(data_lines), MAX_TABLE_ROWS):
+                rows = data_lines[start:start + MAX_TABLE_ROWS]
+                add_chunk(
+                    "\n".join([*header, *rows]),
+                    page_number,
+                    source,
+                    "financial_table",
+                )
 
             table_lines.clear()
+
 
         def flush_narrative():
             current = ""

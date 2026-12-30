@@ -211,9 +211,6 @@ def create_excel_output(state: FinancialGraphState):
         for year in years:
             year_answers = answers_by_year.get(year, [])
 
-            if not year_answers and year is not None:
-                year_answers = answers_by_year.get(str(year), [])
-
             match = _get_metric_answer(
                 year_answers,
                 worksheet,
