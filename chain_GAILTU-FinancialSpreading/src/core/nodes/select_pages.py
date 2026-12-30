@@ -55,11 +55,18 @@ def _normalize_page(page, index):
         except (TypeError, ValueError):
             page_number = index + 1
 
-    text = str(text or "")
+    for field in (
+        "selected",
+        "categories",
+        "matched_metrics",
+        "classification_evidence",
+        "selection_reason",
+    ):
+        record.pop(field, None)
+
     record.update({
         "page_number": page_number,
-        "text": text,
-        "page_content": text,
+        "text": str(text or ""),
         "metadata": {**metadata, "page_number": page_number},
         "layout": record.get("layout") or {},
     })
@@ -67,7 +74,7 @@ def _normalize_page(page, index):
 
 
 def _format_layout(page):
-    """Format page headings, tables, and content blocks."""
+    """Format structured page layout for classification."""
     layout = page.get("layout") or {}
     sections = []
 
@@ -82,10 +89,8 @@ def _format_layout(page):
             continue
 
         sections.append(f"TABLE {index}")
-
         if table.get("title"):
             sections.append(f"TITLE: {table['title']}")
-
         if table.get("headers"):
             sections.append(
                 "COLUMNS: " + " | ".join(map(str, table["headers"]))
@@ -101,27 +106,20 @@ def _format_layout(page):
             continue
 
         text = str(block.get("text") or "").strip()
-        if not text:
-            continue
-
-        block_type = str(block.get("type") or "text").upper()
-        bbox = block.get("bbox")
-        position = f" [POSITION: {bbox}]" if bbox else ""
-        sections.append(f"{block_type}: {text}{position}")
+        if text:
+            block_type = str(block.get("type") or "text").upper()
+            position = (
+                f" [POSITION: {block['bbox']}]"
+                if block.get("bbox") else ""
+            )
+            sections.append(f"{block_type}: {text}{position}")
 
     return "\n".join(sections)[:MAX_LAYOUT_CHARACTERS]
 
 
 def _build_template_context(excel_data):
-    """Prepare worksheet metrics from the CreditLens template."""
-    fields = (
-        "worksheet",
-        "variable",
-        "description",
-        "formula",
-        "remarks",
-    )
-
+    """Prepare CreditLens worksheet metrics."""
+    fields = ("worksheet", "variable", "description", "formula", "remarks")
     return [
         {field: metric.get(field, "") for field in fields}
         for metric in excel_data
@@ -137,91 +135,86 @@ You are a financial-report analyst selecting PDF pages
 for CreditLens financial spreading.
 
 Use the supplied CreditLens template as the reference
-for worksheet names, financial metrics, descriptions,
-formulas, and remarks.
+for worksheet names, metrics, descriptions, formulas,
+and remarks.
 
 AVAILABLE CATEGORIES:
 {", ".join(CATEGORIES)}
 
-TEMPLATE COVERAGE:
-Consider metrics from every supplied worksheet.
-Evaluate each page against all relevant template metrics.
-Identify both direct financial statement information
-and supporting disclosures. Match equivalent financial
-terminology even when wording differs from the template.
-Use the template worksheet field to assign categories.
-
-LAYOUT AND TABLE ANALYSIS:
-- Examine headings, subheadings, paragraphs, tables,
-  captions, footnotes, and content blocks.
-- Identify financial tables and interpret titles,
-  multi-level headers, columns, row labels, values,
-  units, and reporting periods together.
-- Use block positions and reading order to understand
-  relationships between headings, tables, and disclosures.
-- Identify comparative-year columns, subtotals,
-  and relevant financial statement sections.
-- Detect tables continuing across pages using adjacent
-  page context, repeated headers, and row labels.
-- Do not interpret isolated numbers or table fragments
-  without their surrounding context.
-
-CLASSIFICATION:
-- Assign categories based on actual financial content
-  and the corresponding template worksheet.
-- Distinguish current and non-current assets and liabilities,
-  provisions, subordinated capital, and off-balance-sheet
-  exposures.
+TEMPLATE AND FINANCIAL CONTENT:
+- Evaluate each page against all relevant template metrics.
+- Match equivalent financial terminology, not just exact names.
+- Identify financial statements and supporting disclosures.
+- Assign categories using the corresponding template worksheet.
 - Supporting notes must use the category of the financial
   item they explain.
-- Assign multiple categories only when each is supported
-  by page evidence.
+- Assign multiple categories only when each is supported.
+
+LAYOUT-AWARE ANALYSIS:
+- Consider headings, subheadings, captions, paragraphs,
+  tables, footnotes, and content blocks together.
+- Interpret table titles, row labels, column headers,
+  values, units, and reporting periods as one structure.
+- Use block positions and reading order to associate
+  headings and disclosures with their relevant tables.
+- Recognize multi-level headers and comparative-year columns.
+- Identify subtotals and financial statement sections.
+- Detect tables continuing across pages using adjacent
+  page context, repeated headers, and row labels.
+- Do not classify isolated numbers or fragments without context.
+
+RELEVANCE RULES:
+- Select pages containing reported financial information
+  or disclosures supporting CreditLens metric extraction.
+- A mention of a template metric alone is insufficient.
+- Do not select pages containing only general commentary,
+  business descriptions, objectives, or management guidance.
+- Do not select pages containing only forward-looking targets
+  as reported financial statement information.
+- Distinguish historical reported figures from forecasts
+  and future objectives.
 - Do not classify using isolated keywords, company names,
   reporting years, headers, or footers alone.
-- Do not invent metrics, categories, or evidence.
 - If no category can be established confidently,
   return is_relevant=false rather than guessing.
 
 OUTPUT:
 - Return exactly one decision per supplied page.
-- Preserve the original physical PDF page number.
+- Preserve the physical PDF page number.
 - Use only the available category names.
 - Return only template metrics supported by page content.
 - Include concise evidence from headings, table titles,
-  row labels, or identifiable disclosures.
+  row labels, figures, or identifiable disclosures.
 - Explain the classification briefly in reason.
 - Irrelevant pages must have empty categories,
   matched_metrics, and evidence lists.
 """
 
     page_blocks = []
-
     for item in batch:
         page = item["page"]
-        layout = _format_layout(page) or "No structured layout available."
-
         page_blocks.append(
             f"PAGE {page['page_number']}\n"
             f"PREVIOUS PAGE:\n{item['previous']}\n"
             f"NEXT PAGE:\n{item['next']}\n"
             f"PAGE TEXT:\n{page['text'][:MAX_PAGE_CHARACTERS]}\n"
-            f"PAGE LAYOUT:\n{layout}"
+            f"PAGE LAYOUT:\n"
+            f"{_format_layout(page) or 'No structured layout available.'}"
         )
-
-    human_prompt = (
-        f"CREDITLENS TEMPLATE:\n{template_context}\n\n"
-        "PAGES TO CLASSIFY:\n\n"
-        + "\n\n".join(page_blocks)
-    )
 
     return [
         SystemMessage(content=system_prompt),
-        HumanMessage(content=human_prompt),
+        HumanMessage(
+            content=(
+                f"CREDITLENS TEMPLATE:\n{template_context}\n\n"
+                "PAGES TO CLASSIFY:\n\n" + "\n\n".join(page_blocks)
+            )
+        ),
     ]
 
 
 def select_pages(state: FinancialGraphState) -> dict:
-    """Classify PDF pages against CreditLens template metrics."""
+    """Select and categorize pages using text, layout, and template metrics."""
     pages = [
         _normalize_page(page, index)
         for index, page in enumerate(state.get("pdf_pages") or [])
@@ -245,9 +238,7 @@ def select_pages(state: FinancialGraphState) -> dict:
 
     template_context = _build_template_context(excel_data)
     if not template_context:
-        errors.append(
-            "Page selection skipped: no usable template metrics."
-        )
+        errors.append("Page selection skipped: no usable template metrics.")
         return {
             "pdf_pages": pages,
             "selected_pages": selected_pages,
@@ -255,26 +246,12 @@ def select_pages(state: FinancialGraphState) -> dict:
             "errors": errors,
         }
 
-    structured_llm = (
-        llm.bind(temperature=0)
-        .with_structured_output(BatchPageDecision)
-        .with_retry(
-            wait_exponential_jitter=True,
-            stop_after_attempt=3,
-        )
-    )
+    structured_llm = llm.with_structured_output(BatchPageDecision)
 
     for start in range(0, len(pages), BATCH_SIZE):
-        batch = []
-
-        for index in range(start, min(start + BATCH_SIZE, len(pages))):
-            page = pages[index]
-
-            if not page["text"].strip():
-                continue
-
-            batch.append({
-                "page": page,
+        batch = [
+            {
+                "page": pages[index],
                 "previous": (
                     pages[index - 1]["text"][:MAX_CONTEXT_CHARACTERS]
                     if index else ""
@@ -283,7 +260,10 @@ def select_pages(state: FinancialGraphState) -> dict:
                     pages[index + 1]["text"][:MAX_CONTEXT_CHARACTERS]
                     if index + 1 < len(pages) else ""
                 ),
-            })
+            }
+            for index in range(start, min(start + BATCH_SIZE, len(pages)))
+            if pages[index]["text"].strip()
+        ]
 
         if not batch:
             continue
@@ -295,19 +275,16 @@ def select_pages(state: FinancialGraphState) -> dict:
             decisions = {}
 
             for decision in response.decisions:
-                decisions.setdefault(decision.page_number, []).append(
-                    decision
-                )
+                decisions.setdefault(decision.page_number, []).append(decision)
 
             for item in batch:
                 page = item["page"]
-                page_number = page["page_number"]
-                matches = decisions.get(page_number, [])
+                matches = decisions.get(page["page_number"], [])
 
                 if len(matches) != 1:
                     errors.append(
-                        f"Page {page_number}: expected one classification, "
-                        f"received {len(matches)}."
+                        f"Page {page['page_number']}: expected one "
+                        f"classification, received {len(matches)}."
                     )
                     continue
 
@@ -324,8 +301,8 @@ def select_pages(state: FinancialGraphState) -> dict:
 
                 if not categories or not decision.evidence:
                     errors.append(
-                        f"Page {page_number}: missing valid categories "
-                        "or classification evidence."
+                        f"Page {page['page_number']}: missing valid "
+                        "categories or classification evidence."
                     )
                     continue
 
@@ -340,8 +317,8 @@ def select_pages(state: FinancialGraphState) -> dict:
 
         except Exception as exc:
             errors.append(
-                f"Page classification failed for batch "
-                f"starting at index {start}: {exc}"
+                f"Page classification failed for batch starting "
+                f"at index {start}: {exc}"
             )
 
     selected_pages.sort(key=lambda page: page["page_number"])
