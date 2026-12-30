@@ -223,7 +223,7 @@ Category guidance:
 
 
 
-def select_pages_llm(state: FinancialGraphState) -> dict:
+def select_pages(state: FinancialGraphState) -> dict:
     """Classify report pages and return relevant page collections."""
     pages = [
         _normalize_page(page, index)
