@@ -384,6 +384,10 @@ def select_pages_llm(state: FinancialGraphState) -> dict:
     print("=" * 60 + "\n")
 
     return {
+
+def select_pages(state: FinancialGraphState) -> dict:
+    """Run annual-report page classification."""
+    return select_pages_llm(state)
         "pdf_pages": pages,
         "selected_pages": selected_pages,
         "categorized_pages": categorized_pages,
