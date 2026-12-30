@@ -1,4 +1,3 @@
-
 """Select relevant annual-report pages for financial spreading."""
 
 import logging

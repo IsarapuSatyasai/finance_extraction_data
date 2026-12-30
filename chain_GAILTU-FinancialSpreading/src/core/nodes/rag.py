@@ -1,4 +1,3 @@
-
 """Extract financial metrics from annual reports using embedding retrieval."""
 
 import json
@@ -25,6 +24,7 @@ logger = logging.getLogger(__name__)
 MAX_CHUNK_SIZE = 1800
 MAX_TABLE_ROWS = 24
 MIN_LABEL_SCORE = 0.5
+TEST_WORKSHEET = "Income_Statement"
 
 NORMALIZED_SYNONYMS = [
     {re.sub(r"[^a-z0-9]+", " ", term.casefold()).strip() for term in group}
@@ -534,8 +534,10 @@ def _source_link(settings, filename, page_number):
 
 
 def extract_financial_metrics(state: FinancialGraphState) -> dict:
-    """Retrieve report evidence and populate template metrics by year."""
+    """Retrieve report evidence for the configured test worksheet."""
     errors = list(state.get("errors") or [])
+    worksheet_name = TEST_WORKSHEET.strip().casefold()
+
     metrics = [
         dict(metric)
         for metric in state.get("excel_data") or []
@@ -543,7 +545,18 @@ def extract_financial_metrics(state: FinancialGraphState) -> dict:
         and str(metric.get("variable") or "").strip()
         and str(metric.get("variable") or "").strip().casefold()
         not in {"table_name", "table_description"}
+        and str(metric.get("worksheet") or "").strip().casefold()
+        == worksheet_name
     ]
+
+    print(f"\nRAG test worksheet: {TEST_WORKSHEET}")
+    print(f"Metrics selected: {len(metrics)}")
+
+    for metric in metrics:
+        print(
+            f"Worksheet: {metric['worksheet']} | "
+            f"Variable: {metric['variable']}"
+        )
 
     if "selected_pages" in state:
         pages = state.get("selected_pages") or []
@@ -554,11 +567,13 @@ def extract_financial_metrics(state: FinancialGraphState) -> dict:
 
     if not metrics or not pages:
         reason = (
-            "no template metrics supplied."
+            "no matching template metrics supplied."
             if not metrics
             else "no selected PDF pages supplied."
         )
         errors.append(f"RAG skipped: {reason}")
+        print(f"RAG skipped: {reason}")
+
         return {
             "answers_by_year": {},
             "years": [],
@@ -587,6 +602,8 @@ def extract_financial_metrics(state: FinancialGraphState) -> dict:
             embedding_model_name=settings.rag_embedding_model,
             sentence_window_retrieval=False,
         )
+        print(f"RAG indexed chunks: {len(documents)}")
+
     except Exception as exc:
         logger.exception("RAG indexing failed.")
         errors.append(f"RAG indexing failed: {exc}")
@@ -606,12 +623,22 @@ def extract_financial_metrics(state: FinancialGraphState) -> dict:
 
         try:
             chunks = _retrieve_chunks(query, collection_name, settings)
+
+            print(
+                f"\nMetric: {metric['variable']} | "
+                f"Retrieved chunks: {len(chunks)}"
+            )
+
             if not chunks:
                 continue
 
             for year in years:
                 candidate = _find_candidate(metric, year, chunks)
                 if candidate is None:
+                    print(
+                        f"No matching candidate found for "
+                        f"{metric['variable']} ({year})"
+                    )
                     continue
 
                 candidate.update({
@@ -634,6 +661,13 @@ def extract_financial_metrics(state: FinancialGraphState) -> dict:
                     ):
                         answer.update(candidate)
                         break
+
+                print(
+                    f"Extracted: {metric['variable']} | "
+                    f"Year: {year} | "
+                    f"Value: {candidate['answer']} | "
+                    f"Page: {candidate['page_number']}"
+                )
 
         except Exception as exc:
             logger.exception(
