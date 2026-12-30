@@ -8,26 +8,18 @@ from nodes.source_language import source_language
 from nodes.connect_llm import connect_llm
 from nodes.select_pages import select_pages
 from nodes.rag import extract_financial_metrics
-from nodes.confidence_refinement import confidence_refinement
 from nodes.create_excel_output import create_excel_output
 
 
 def build_graph():
     workflow = StateGraph(FinancialGraphState)
 
-    workflow.add_node(
-        "read_creditlens_template",
-        read_creditlens_template,
-    )
-    workflow.add_node(
-        "annual_report_parser",
-        annual_report_parser,
-    )
+    workflow.add_node("read_creditlens_template", read_creditlens_template)
+    workflow.add_node("annual_report_parser", annual_report_parser)
     workflow.add_node("source_language", source_language)
     workflow.add_node("connect_llm", connect_llm)
     workflow.add_node("select_pages", select_pages)
     workflow.add_node("financial_metric_extraction", extract_financial_metrics)
-    workflow.add_node("confidence_refinement", confidence_refinement)
     workflow.add_node("create_excel_output", create_excel_output)
 
     workflow.add_edge(START, "read_creditlens_template")
@@ -36,11 +28,9 @@ def build_graph():
     workflow.add_edge("source_language", "connect_llm")
     workflow.add_edge("connect_llm", "select_pages")
     workflow.add_edge("select_pages", "financial_metric_extraction")
-    workflow.add_edge("financial_metric_extraction", "confidence_refinement")
-    workflow.add_edge("confidence_refinement", "create_excel_output")
+    workflow.add_edge("financial_metric_extraction", "create_excel_output")
     workflow.add_edge("create_excel_output", END)
 
     return workflow.compile()
-
 
 set_model(build_graph())
