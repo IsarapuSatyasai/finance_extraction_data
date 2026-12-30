@@ -15,7 +15,6 @@ from nodes.utils.financial_helpers import (
     NUMBER_RE,
     TABLE_DELIMITER_RE,
     YEAR_RE,
-    CALCULATED_METRICS,
     detect_years,
     parse_financial_value,
 )
@@ -26,6 +25,16 @@ MAX_CHUNK_SIZE = 1800
 MAX_TABLE_ROWS = 24
 MIN_LABEL_SCORE = 0.5
 TEST_WORKSHEET = "Income_Statement"
+CALCULATED_METRICS = {
+    "gross income",
+    "sustainable ebitda",
+    "ebitda",
+    "ebit",
+    "ebt",
+    "net income before extraordinaries",
+    "net income",
+    "dividends and adjustments",
+}
 
 NORMALIZED_SYNONYMS = [
     {re.sub(r"[^a-z0-9]+", " ", term.casefold()).strip() for term in group}
