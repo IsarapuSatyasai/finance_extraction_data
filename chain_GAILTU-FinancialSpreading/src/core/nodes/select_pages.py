@@ -7,7 +7,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
 from graph.graph_state import FinancialGraphState
-from prompts.selected_keywords import CATEGORIES
+from nodes.utils.financial_helpers import CATEGORIES
 
 logger = logging.getLogger(__name__)
 

@@ -9,6 +9,21 @@ YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
 NUMBER_RE = re.compile(r"\(?-?\d[\d,]*(?:\.\d+)?%?\)?")
 TABLE_DELIMITER_RE = re.compile(r"\t|\|| {2,}")
 MISSING_VALUES = {"", "N/A", "NA", "NONE", "NULL"}
+CATEGORIES = [
+    "company_metadata",
+    "auditor_report",
+    "income_statement",
+    "balance_sheet",
+    "cash_flow",
+    "changes_in_equity",
+    "notes_income_statement",
+    "notes_balance_sheet",
+    "notes_cash_flow",
+    "accounting_policies",
+    "financial_summary",
+    "other_financial_notes",
+    "financial_continuation",
+]
 METRIC_SYNONYM_GROUPS = [
     ("revenue", "turnover", "sales"),
     ("total revenue", "total sales", "total turnover"),

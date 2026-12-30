@@ -4,22 +4,6 @@ import re
 import unicodedata
 from functools import lru_cache
 
-CATEGORIES = [
-    "company_metadata",
-    "auditor_report",
-    "income_statement",
-    "balance_sheet",
-    "cash_flow",
-    "changes_in_equity",
-    "notes_income_statement",
-    "notes_balance_sheet",
-    "notes_cash_flow",
-    "accounting_policies",
-    "financial_summary",
-    "other_financial_notes",
-    "financial_continuation",
-]
-
 FINANCIAL_TERMS = [
     "balance sheet",
     "statement of financial position",
