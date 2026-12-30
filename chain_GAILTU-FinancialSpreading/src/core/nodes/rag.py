@@ -9,10 +9,10 @@ from config import get_settings
 from custom_lcel_components.indexing import index_chunks_llama
 from custom_lcel_components.retrieval import retrieve_from_llama_store
 from graph.graph_state import FinancialGraphState
-from prompts.selected_keywords import METRIC_SYNONYM_GROUPS
 from utils.financial_helpers import (
     detect_years,
     normalize_answer_sign,
+    METRIC_SYNONYM_GROUPS,
     YEAR_RE,
     NUMBER_RE,
     TABLE_DELIMITER_RE,

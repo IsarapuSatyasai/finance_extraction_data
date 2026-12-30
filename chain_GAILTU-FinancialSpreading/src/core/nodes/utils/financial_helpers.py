@@ -9,7 +9,116 @@ YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
 NUMBER_RE = re.compile(r"\(?-?\d[\d,]*(?:\.\d+)?%?\)?")
 TABLE_DELIMITER_RE = re.compile(r"\t|\|| {2,}")
 MISSING_VALUES = {"", "N/A", "NA", "NONE", "NULL"}
-
+METRIC_SYNONYM_GROUPS = [
+    ("revenue", "turnover", "sales"),
+    ("total revenue", "total sales", "total turnover"),
+    ("net revenue", "net sales"),
+    ("cost of sales", "cost of goods sold", "cogs"),
+    ("gross profit", "gross income"),
+    (
+        "operating profit",
+        "operating income",
+        "profit from operations",
+    ),
+    (
+        "profit before tax",
+        "income before tax",
+        "earnings before tax",
+        "pbt",
+    ),
+    (
+        "profit after tax",
+        "net profit after tax",
+        "pat",
+    ),
+    (
+        "profit for the year",
+        "profit for the period",
+        "net income",
+    ),
+    (
+        "cash and cash equivalents",
+        "cash equivalents",
+    ),
+    (
+        "trade receivables",
+        "accounts receivable",
+        "trade debtors",
+    ),
+    (
+        "trade payables",
+        "accounts payable",
+        "trade creditors",
+    ),
+    (
+        "property plant and equipment",
+        "property and equipment",
+        "tangible fixed assets",
+        "ppe",
+    ),
+    ("current assets", "short term assets"),
+    (
+        "non current assets",
+        "noncurrent assets",
+        "long term assets",
+    ),
+    ("current liabilities", "short term liabilities"),
+    (
+        "non current liabilities",
+        "noncurrent liabilities",
+        "long term liabilities",
+    ),
+    ("borrowings", "financial borrowings", "loans payable"),
+    ("lease liabilities", "lease obligations"),
+    (
+        "shareholders equity",
+        "stockholders equity",
+        "shareholders funds",
+        "total equity",
+    ),
+    ("retained earnings", "accumulated profits"),
+    (
+        "depreciation and amortisation",
+        "depreciation and amortization",
+    ),
+    ("finance costs", "financial costs", "interest expense"),
+    (
+        "income tax expense",
+        "tax expense",
+        "taxation expense",
+    ),
+    (
+        "earnings per share",
+        "eps",
+    ),
+    (
+        "capital expenditure",
+        "capex",
+    ),
+    (
+        "salaries",
+        "other labour costs",
+        "total labour costs",
+        "staff costs",
+        "employee benefits",
+    ),
+    (
+        "general costs",
+        "other expenses",
+        "other operating expenses",
+        "administrative expenses",
+    ),
+    (
+        "interest received",
+        "interest income",
+        "finance income",
+    ),
+    (
+        "income from other finan assets",
+        "income from other financial assets",
+        "other financial income",
+    ),
+]
 
 def normalize_answer_sign(value):
     """Normalize dash-only and negative financial values."""
