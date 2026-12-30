@@ -363,6 +363,11 @@ def select_pages(state: FinancialGraphState) -> dict:
     print("=" * 60)
     print(f"Total PDF pages: {len(pages)}")
     print(f"Total selected pages: {len(selected_pages)}")
+    print(f"Total selected pages: {len(selected_pages)}")
+    print("Selected pages:")
+
+    for page in selected_pages:
+      print(page)
 
     for page in selected_pages:
         print(
