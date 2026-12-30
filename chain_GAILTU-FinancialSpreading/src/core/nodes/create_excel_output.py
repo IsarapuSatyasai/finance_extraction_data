@@ -1,4 +1,4 @@
-"""Create template-aligned Excel output."""
+"""Create template-aligned financial spreading Excel output."""
 
 import pandas as pd
 
@@ -6,157 +6,137 @@ from graph.graph_state import FinancialGraphState
 from template.excel_writer import excel_write
 
 
-def _safe_source_fields(val):
-    if isinstance(val, (list, tuple)):
-        return list(val)
-    if val is None or (isinstance(val, float) and pd.isna(val)):
+def _safe_source_fields(value):
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    if value is None or (isinstance(value, float) and pd.isna(value)):
         return []
-    return [str(val)]
+    return [str(value)]
 
 
-def _safe_text(val):
-    if val is None or (isinstance(val, float) and pd.isna(val)):
+def _safe_text(value):
+    if value is None or (isinstance(value, float) and pd.isna(value)):
         return ""
-    return str(val)
+    return str(value)
 
 
-def _format_rag_chunks(chunks) -> str:
-    """Turn retrieved_chunks into readable text for Excel."""
-    if not chunks:
+def _format_rag_chunks(chunks):
+    """Format retrieved evidence for the Excel output."""
+    if not isinstance(chunks, (list, tuple)):
         return ""
-    if isinstance(chunks, str):
-        return chunks
 
     parts = []
-    for i, chunk in enumerate(chunks, 1):
-        if isinstance(chunk, dict):
-            page = chunk.get("page_number", "?")
-            content = (chunk.get("content") or "").strip()
-        else:
-            page = "?"
-            content = str(chunk).strip()
+
+    for index, chunk in enumerate(chunks, 1):
+        if not isinstance(chunk, dict):
+            continue
+
+        page = chunk.get("page_number", "?")
+        content = str(chunk.get("content") or "").strip()
+
         if not content:
             continue
+
         if len(content) > 1500:
-            content = content[:1500] + "…"
-        parts.append(f"[Chunk {i} | Page {page}]\n{content}")
+            content = content[:1500] + "..."
+
+        parts.append(f"[Chunk {index} | Page {page}]\n{content}")
 
     return "\n\n---\n\n".join(parts)
 
 
-def _format_rag_chunk_pages(chunks) -> str:
-    """Compact page list for a separate column."""
-    if not chunks or not isinstance(chunks, (list, tuple)):
-        return ""
-    pages = []
-    for chunk in chunks:
-        if isinstance(chunk, dict):
-            page = chunk.get("page_number")
-            if page is not None and page != -1:
-                pages.append(str(page))
-    seen = set()
-    ordered = []
-    for p in pages:
-        if p not in seen:
-            seen.add(p)
-            ordered.append(p)
-    return ", ".join(ordered)
+def _get_metric_answer(answers, worksheet, variable):
+    """Find the extracted answer for a template metric."""
+    return next(
+        (
+            answer
+            for answer in answers
+            if answer.get("worksheet") == worksheet
+            and answer.get("variable") == variable
+        ),
+        {},
+    )
 
 
 def create_excel_output(state: FinancialGraphState):
-    excel_data = state.get("excel_data", [])
-    answers = state.get("answers", [])
+    """Write extracted financial metrics to the output workbook."""
+    excel_data = state.get("excel_data", []) or []
+    answers_by_year = state.get("answers_by_year", {}) or {}
     output_path = state.get("output_path", "")
     pdf_file_name = state.get("pdf_file_name", "")
-    errors = list(state.get("errors", []))
+    errors = list(state.get("errors", []) or [])
 
     if not excel_data:
         return {
             "output_excel": "",
-            "comparison_excel": "",
-            "errors": errors + ["No template metrics available for Excel output."],
+            "errors": errors + [
+                "No template metrics available for Excel output."
+            ],
         }
 
     output_name = (
-        pdf_file_name.removeprefix("InputData").removesuffix(".pdf") + ".xlsx"
+        pdf_file_name.removeprefix("InputData").removesuffix(".pdf")
+        + ".xlsx"
     )
     output_excel = output_path.rstrip("/") + "/" + output_name
 
-    comparison_name = (
-        pdf_file_name.removeprefix("InputData").removesuffix(".pdf")
-        + "-page-selection.xlsx"
-    )
-    comparison_excel = output_path.rstrip("/") + "/" + comparison_name
-
     years = sorted(
-        [y for y in state.get("years", []) if y is not None],
+        [year for year in state.get("years", []) if year is not None],
         reverse=True,
     )
-    answers_by_year = state.get("answers_by_year", {})
 
-    if not years and answers:
+    if not years:
+        years = sorted(
+            [year for year in answers_by_year if year is not None],
+            reverse=True,
+        )
+
+    if not years and None in answers_by_year:
         years = [None]
 
     worksheet_dict = {}
 
     for metric in excel_data:
-        worksheet = metric["worksheet"]
-        variable = metric["variable"]
+        worksheet = metric.get("worksheet")
+        variable = metric.get("variable")
+
+        if not worksheet or not variable:
+            continue
 
         row = {"variable": variable}
 
         for year in years:
             year_answers = answers_by_year.get(year, [])
-            match = next(
-                (
-                    answer
-                    for answer in year_answers
-                    if (
-                        answer.get("worksheet") == worksheet
-                        and answer.get("variable") == variable
-                    )
-                ),
-                {},
+            match = _get_metric_answer(
+                year_answers,
+                worksheet,
+                variable,
             )
-            prefix = f"{year}_" if year is not None else ""
 
-            # Prefer retrieved_chunks (from rag_recovery); fall back to legacy rag_chunk
-            chunks = match.get("retrieved_chunks")
-            if chunks is None:
-                chunks = match.get("rag_chunk")
+            prefix = f"{year}_" if year is not None else ""
+            chunks = match.get("retrieved_chunks", [])
 
             row[f"{prefix}answer"] = match.get("answer", "N/A")
-            row[f"{prefix}confidence"] = match.get("confidence", 0.0)
             row[f"{prefix}page_number"] = match.get("page_number", -1)
-            row[f"{prefix}source_fields"] = _safe_source_fields(match.get("source_fields"))
-            row[f"{prefix}formula"] = _safe_text(match.get("formula"))
-            row[f"{prefix}source_link"] = _safe_text(match.get("source_link") or "N/A")
-            row[f"{prefix}RAG_extracted"] = match.get("rag_extracted", "No")
-            row[f"{prefix}rag_chunk_pages"] = _format_rag_chunk_pages(chunks)
+            row[f"{prefix}source_fields"] = _safe_source_fields(
+                match.get("source_fields")
+            )
+            row[f"{prefix}formula"] = _safe_text(
+                match.get("formula")
+            )
+            row[f"{prefix}source_link"] = _safe_text(
+                match.get("source_link") or "N/A"
+            )
             row[f"{prefix}rag_chunk"] = _format_rag_chunks(chunks)
-            row[f"{prefix}source_text"] = _safe_text(match.get("source_text"))
-            row[f"{prefix}source_heading"] = _safe_text(match.get("source_heading"))
+            row[f"{prefix}source_text"] = _safe_text(
+                match.get("source_text")
+            )
 
         worksheet_dict.setdefault(worksheet, []).append(row)
 
     worksheet_dict = {
         worksheet: pd.DataFrame(rows)
         for worksheet, rows in worksheet_dict.items()
-    }
-
-    selected_numbers = {p.get("page_number") for p in state.get("selected_pages", [])}
-    page_rows = []
-    for page in state.get("pdf_pages", []):
-        page_number = page.get("page_number")
-        page_rows.append({
-            "Page Number": page_number,
-            "Selected": "Selected" if page_number in selected_numbers else "Not Selected",
-            "Exact Reason": page.get("selection_reason", "Selection evidence was not recorded."),
-        })
-    comparison_dict = {
-        "Page Selection": pd.DataFrame(
-            page_rows, columns=["Page Number", "Selected", "Exact Reason"]
-        )
     }
 
     try:
@@ -170,22 +150,16 @@ def create_excel_output(state: FinancialGraphState):
             output_path=output_excel,
         )
 
-        comparison_status = excel_write(
-            dataframes=comparison_dict,
-            output_path=comparison_excel,
-        )
-
         return {
             "output_excel": status,
-            "comparison_excel": comparison_status,
             "errors": errors,
         }
 
     except Exception as exc:
-        error = f"Error writing excel file: {exc}"
+        error = f"Error writing Excel output: {exc}"
         print(error)
+
         return {
             "output_excel": "",
-            "comparison_excel": "",
             "errors": errors + [error],
         }
