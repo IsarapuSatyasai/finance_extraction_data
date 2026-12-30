@@ -223,6 +223,7 @@ Category guidance:
     ]
 
 
+
 def select_pages_llm(state: FinancialGraphState) -> dict:
     """Classify report pages and return relevant page collections."""
     pages = [
@@ -243,6 +244,8 @@ def select_pages_llm(state: FinancialGraphState) -> dict:
             reason = "LLM is unavailable."
 
         errors.append(f"Page selection skipped: {reason}")
+        print(f"Page selection skipped: {reason}")
+
         return {
             "pdf_pages": pages,
             "selected_pages": [],
@@ -255,6 +258,8 @@ def select_pages_llm(state: FinancialGraphState) -> dict:
         errors.append(
             "Page selection skipped: no usable template metrics supplied."
         )
+        print("Page selection skipped: no usable template metrics supplied.")
+
         return {
             "pdf_pages": pages,
             "selected_pages": [],
@@ -354,9 +359,30 @@ def select_pages_llm(state: FinancialGraphState) -> dict:
 
     selected_pages.sort(key=lambda page: page["page_number"])
 
+    print("\n" + "=" * 60)
+    print("PAGE SELECTION RESULTS")
+    print("=" * 60)
+    print(f"Total PDF pages: {len(pages)}")
+    print(f"Total selected pages: {len(selected_pages)}")
+
     for page in selected_pages:
-        for category in page["categories"]:
-            categorized_pages[category].append(page["page_number"])
+        print(
+            f"Page {page['page_number']} | "
+            f"Categories: {page['categories']} | "
+            f"Matched metrics: {page['matched_metrics']}"
+        )
+
+    print("\nCategorized pages:")
+    for category, page_numbers in categorized_pages.items():
+        page_numbers.extend(
+            page["page_number"]
+            for page in selected_pages
+            if category in page["categories"]
+        )
+        if page_numbers:
+            print(f"{category}: {page_numbers}")
+
+    print("=" * 60 + "\n")
 
     return {
         "pdf_pages": pages,
@@ -364,8 +390,3 @@ def select_pages_llm(state: FinancialGraphState) -> dict:
         "categorized_pages": categorized_pages,
         "errors": errors,
     }
-
-
-def select_pages(state: FinancialGraphState) -> dict:
-    """Run annual-report page classification."""
-    return select_pages_llm(state)
